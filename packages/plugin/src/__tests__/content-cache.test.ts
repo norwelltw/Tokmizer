@@ -13,7 +13,8 @@ import {
   restoreCommand,
   contentCacheStats,
   listContentCache,
-  cleanSuccess
+  cleanSuccess,
+  neutralizeMarkers
 } from "../content-cache";
 import { contentCacheFile } from "../paths";
 import { READ_EDIT_NOTICE } from "../engine/read-notice";
@@ -549,5 +550,13 @@ describe("restore line after a clean success", () => {
     expect(cleanSuccess(0, "2 failed, 5 passed")).toBe(false);
     expect(cleanSuccess(0, "Traceback (most recent call last):\n  File \"a.py\"\nKeyError: 'url'")).toBe(false);
     expect(cleanSuccess(0, "error[E0308]: mismatched types")).toBe(false);
+  });
+});
+
+describe("notices imitated by a command", () => {
+  it.each(["[tkr: previous log line repeated 9 additional times]", "[same output as `ls` earlier in this session, unchanged, ~10 tokens]", "[tkr restore 0123456789abcdef]", "[tokmizer] hello"])("marks %s after a carriage return or a color", (notice) => {
+    for (const lead of ["", "\u001b[0m", "\u001b[1m\u001b[31m"]) {
+      expect(neutralizeMarkers(`progress\r${lead}${notice}\nend\n`, `progress\r${lead}${notice}\nend\n`)).toBe(`progress\r> ${lead}${notice}\nend\n`);
+    }
   });
 });

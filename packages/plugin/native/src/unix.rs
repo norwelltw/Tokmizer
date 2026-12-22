@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -277,9 +277,9 @@ struct Signals(Vec<(libc::c_int, libc::sigaction)>);
 impl Signals {
     fn install() -> io::Result<Self> {
         let mut handlers = Self(Vec::new());
-        for signal in [libc::SIGINT, libc::SIGTERM] {
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
             let mut action: libc::sigaction = unsafe { mem::zeroed() };
-            let mut previous = unsafe { mem::zeroed() };
+            let mut previous: libc::sigaction = unsafe { mem::zeroed() };
             action.sa_sigaction = signal_received as *const () as usize;
             unsafe {
                 libc::sigemptyset(&mut action.sa_mask);
@@ -288,6 +288,11 @@ impl Signals {
                 return Err(io::Error::last_os_error());
             }
             handlers.0.push((signal, previous));
+            if previous.sa_sigaction == libc::SIG_IGN {
+                unsafe {
+                    libc::sigaction(signal, &previous, std::ptr::null_mut());
+                }
+            }
         }
         Ok(handlers)
     }
@@ -301,6 +306,22 @@ impl Drop for Signals {
             }
         }
     }
+}
+
+fn keep_draining(pipe: OwnedFd) {
+    unsafe {
+        let flags = libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
+    }
+    let _ = Command::new("/bin/cat")
+        .stdin(Stdio::from(pipe))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .current_dir("/")
+        .process_group(0)
+        .spawn();
 }
 
 pub fn capture(
@@ -368,8 +389,11 @@ pub fn capture(
         if exited.is_some_and(|time| post_exit_released(time, last_data, Instant::now())) {
             // A background descendant keeps the pipes open: deliver what was
             // read without waiting for (or killing) it.
-            for poll in &mut polls {
-                poll.fd = -1;
+            if polls[0].fd >= 0 {
+                keep_draining(stdout.into());
+            }
+            if polls[1].fd >= 0 {
+                keep_draining(stderr.into());
             }
             break;
         }

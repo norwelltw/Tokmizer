@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -266,7 +266,76 @@ describe("rtk agent hooks", () => {
   });
 });
 
+describe("Vibe hooks file", () => {
+  it("keeps the comments of the block after the rtk one", () => {
+    mkdirSync(join(home, ".vibe"), { recursive: true });
+    const mine = "# my guard\n[[hooks]]\nname = \"mine\"\ncommand = \"x\"\n";
+    writeFileSync(join(home, ".vibe", "hooks.toml"), `[[hooks]]\nname = "rtk-rewrite"\ncommand = "rtk hook vibe"\n\n${mine}`);
+    expect(scanRtkHooks(e).find((f) => f.agent === "Mistral Vibe")!.edits[0]!.content).toBe(mine);
+    const spaced = mine.replace("\n[[", "\n\n[[");
+    writeFileSync(join(home, ".vibe", "hooks.toml"), `[[hooks]]\nname = "rtk-rewrite"\ncommand = "rtk hook vibe"\n\n${spaced}`);
+    expect(scanRtkHooks(e).find((f) => f.agent === "Mistral Vibe")!.edits[0]!.content).toBe(spaced);
+  });
+});
+
 describe("migration apply and undo", () => {
+  it.skipIf(process.platform === "win32")("keeps symbolic links and file modes, on apply and on undo", async () => {
+    installAgents();
+    const dotfiles = join(root, "dotfiles");
+    mkdirSync(dotfiles);
+    const link = join(home, ".claude", "settings.json");
+    const real = join(dotfiles, "settings.json");
+    copyFileSync(link, real);
+    chmodSync(real, 0o600);
+    rmSync(link);
+    symlinkSync(real, link);
+    const before = sha(real);
+    await applyPlan(await buildPlan(e));
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(statSync(real).mode & 0o777).toBe(0o600);
+    expect(readFileSync(real, "utf8")).not.toContain("rtk hook claude");
+    expect((await undoMigration()).ok).toBe(true);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(sha(real)).toBe(before);
+    expect(statSync(real).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(process.platform === "win32")("undoes a read-only settings file", async () => {
+    installAgents();
+    const file = join(home, ".claude", "settings.json");
+    chmodSync(file, 0o444);
+    const before = sha(file);
+    await applyPlan(await buildPlan(e));
+    expect(sha(file)).not.toBe(before);
+    expect((await undoMigration()).ok).toBe(true);
+    expect(sha(file)).toBe(before);
+    expect(statSync(file).mode & 0o777).toBe(0o444);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("skips a file kept in a read-only folder and migrates the rest", async () => {
+    installAgents();
+    const store = join(root, "store");
+    mkdirSync(store);
+    const link = join(home, ".claude", "settings.json");
+    const real = join(store, "settings.json");
+    copyFileSync(link, real);
+    rmSync(link);
+    symlinkSync(real, link);
+    const before = sha(real);
+    chmodSync(store, 0o555);
+    try {
+      const done = await applyPlan(await buildPlan(e));
+      expect(done.join("\n")).toContain(`Not changed: ${link}`);
+      expect(done.length).toBeGreaterThan(3);
+      expect(sha(real)).toBe(before);
+      const undo = await undoMigration();
+      expect(undo.ok).toBe(true);
+      expect(undo.lines.join("\n")).not.toContain(link);
+    } finally {
+      chmodSync(store, 0o755);
+    }
+  });
+
   it("applies the plan with backups, then undo restores every file exactly", async () => {
     installRtkFiles({ trustGlobal: true });
     installAgents();

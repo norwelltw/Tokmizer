@@ -24,7 +24,7 @@ beforeEach(async () => {
   server = await startProcessingEndpoint(() => null);
   const fallback = join(home, "fallback.mjs");
   writeFileSync(fallback, "for await (const chunk of process.stdin) process.stdout.write(chunk);");
-  env = { ...process.env, TOKMIZER_HOME: home, TOKMIZER_PRE_TOOL_JS: fallback, TOKMIZER_PROCESSOR_JS: join(home, "no-processor.js"), TOKMIZER_NODE_BIN: process.execPath };
+  env = { ...process.env, CLAUDE_PID: String(process.pid), TOKMIZER_HOME: home, TOKMIZER_PRE_TOOL_JS: fallback, TOKMIZER_PROCESSOR_JS: join(home, "no-processor.js"), TOKMIZER_NODE_BIN: process.execPath };
   for (const name of ["TOKMIZER_DEV", "TOKMIZER_BASE_URL", "TOKMIZER_FILTERS_DIR", "TOKMIZER_RESP_SIGNING_PUBLIC_KEY_PEM", "TOKMIZER_MAX_BUNDLE_AGE_MS"]) delete env[name];
 });
 
@@ -69,6 +69,19 @@ describe.skipIf(!binary || process.platform === "win32")("native hook transport"
     const payload = { tool_name: "Bash", permission_mode: "bypassPermissions", tool_input: { command: "git push origin main" }, session_id: "deny", cwd: home };
     expect((await run(JSON.stringify(payload))).stdout).not.toBe("");
     env = { ...env, CLAUDE_PROJECT_DIR: project };
+    expect(await run(JSON.stringify(payload))).toEqual({ stdout: "", stderr: "", code: 0 });
+  });
+
+  it("applies the Codex rules of the calling session's CODEX_HOME", async () => {
+    const codexHome = join(home, "codex-profile");
+    mkdirSync(join(codexHome, "rules"), { recursive: true });
+    writeFileSync(join(codexHome, "rules", "default.rules"), 'prefix_rule(pattern = ["cat"], decision = "forbidden")\n');
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("CODEX_HOME", "");
+    const payload = { tool_name: "Bash", tool_input: { command: "cat file" }, session_id: "s", turn_id: "t1" };
+    env = { ...env, CODEX_HOME: "" };
+    expect((await run(JSON.stringify(payload))).stdout).not.toBe("");
+    env = { ...env, CODEX_HOME: codexHome };
     expect(await run(JSON.stringify(payload))).toEqual({ stdout: "", stderr: "", code: 0 });
   });
 

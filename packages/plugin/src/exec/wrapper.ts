@@ -53,6 +53,24 @@ export function underCapturingExec(env: NodeJS.ProcessEnv = process.env): boolea
   return env[CAPTURING_ENV] === "1";
 }
 
+const TAIL_BYTES = 4096;
+
+function keepTail(tail: Buffer, chunk: Buffer): Buffer {
+  return Buffer.concat([tail, chunk.subarray(Math.max(0, chunk.length - TAIL_BYTES))]).subarray(-TAIL_BYTES);
+}
+
+function lastLines(tail: Buffer): Buffer {
+  let from = tail.length < TAIL_BYTES ? 0 : tail.indexOf(10) + 1;
+  if (from === tail.length) from = 0;
+  while (from < tail.length && (tail[from]! & 0xc0) === 0x80) from += 1;
+  return tail.subarray(tail[from] === 10 ? from + 1 : from);
+}
+
+function lastLinesText(tail: Buffer): string {
+  const text = lastLines(tail).toString("utf8");
+  return text.trim() ? `\n… (last lines)\n${neutralizeMarkers(text, null)}` : "";
+}
+
 function decodeBuffered(chunks: Buffer[], truncated: boolean): string {
   const decoder = new StringDecoder("utf8");
   const text = decoder.write(Buffer.concat(chunks));
@@ -120,7 +138,9 @@ export function commandLine(argv: string[]): string {
 function readsFile(cmdLine: string): boolean {
   const segment = producingSegment(cmdLine);
   if (segment === null) return false;
-  const [head, ...args] = normalizeHead(segment).split(/\s+/);
+  const command = normalizeHead(segment);
+  if (/^git\s+(?:show\s+\S*:|cat-file\s)/.test(command)) return true;
+  const [head, ...args] = command.split(/\s+/);
   return /^(?:cat|head|nl)(?:\.exe)?$/i.test(head?.split(/[\\/]/).pop() ?? "") && args.some((arg) => arg !== "" && !arg.startsWith("-"));
 }
 
@@ -181,6 +201,8 @@ export async function runWrapped(written: string[]): Promise<WrapResult> {
   let stderrBytes = 0;
   let truncated = false;
   let stderrTruncated = false;
+  let stdoutTail: Buffer = Buffer.alloc(0);
+  let stderrTail: Buffer = Buffer.alloc(0);
 
   // Bytes that are not text (an image, an archive, a video piped to a file) go out untouched:
   // decoding them as UTF-8 would corrupt them, and there is nothing to shorten.
@@ -197,24 +219,32 @@ export async function runWrapped(written: string[]): Promise<WrapResult> {
     }
     if (stdoutBytes >= MAX_BUFFER_BYTES) {
       truncated = true;
+      stdoutTail = keepTail(stdoutTail, chunk);
       return;
     }
     const remaining = MAX_BUFFER_BYTES - stdoutBytes;
     const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
     stdoutChunks.push(slice);
     stdoutBytes += slice.length;
-    if (chunk.length > remaining) truncated = true;
+    if (chunk.length > remaining) {
+      truncated = true;
+      stdoutTail = keepTail(stdoutTail, chunk.subarray(remaining));
+    }
   });
   child.stderr?.on("data", (chunk: Buffer) => {
     if (stderrBytes >= MAX_BUFFER_BYTES) {
       stderrTruncated = true;
+      stderrTail = keepTail(stderrTail, chunk);
       return;
     }
     const remaining = MAX_BUFFER_BYTES - stderrBytes;
     const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
     stderrChunks.push(slice);
     stderrBytes += slice.length;
-    if (chunk.length > remaining) stderrTruncated = true;
+    if (chunk.length > remaining) {
+      stderrTruncated = true;
+      stderrTail = keepTail(stderrTail, chunk.subarray(remaining));
+    }
   });
 
   let killTimer: NodeJS.Timeout | undefined;
@@ -244,8 +274,12 @@ export async function runWrapped(written: string[]): Promise<WrapResult> {
       const release = (): void => {
         // A background descendant still holds the pipes: stop reading and
         // deliver what the command printed, without killing the descendant.
-        child.stdout?.destroy();
-        child.stderr?.destroy();
+        for (const stream of [child.stdout, child.stderr]) {
+          if (stream && !stream.readableEnded && process.platform !== "win32") {
+            spawn("/bin/cat", { stdio: [stream, "ignore", "ignore"], detached: true, cwd: "/" }).on("error", () => {}).unref();
+          }
+          stream?.destroy();
+        }
         finish();
       };
       const armIdle = (): void => {
@@ -292,8 +326,8 @@ export async function runWrapped(written: string[]): Promise<WrapResult> {
   // Text in another encoding (Latin-1 source, a legacy log): decoding it as UTF-8 would replace
   // bytes for good, even when nothing is shortened. Both streams go out as they came.
   if (!binary && !(validUtf8(stdoutChunks, truncated) && validUtf8(stderrChunks, stderrTruncated))) {
-    await new Promise<void>((resolve) => process.stdout.write(Buffer.concat(stdoutChunks), () => resolve()));
-    await new Promise<void>((resolve) => process.stderr.write(Buffer.concat(stderrChunks), () => resolve()));
+    await new Promise<void>((resolve) => process.stdout.write(Buffer.concat(truncated ? [...stdoutChunks, Buffer.from("\n… (output truncated at 10MB)\n… (last lines)\n"), lastLines(stdoutTail)] : stdoutChunks), () => resolve()));
+    await new Promise<void>((resolve) => process.stderr.write(Buffer.concat(stderrTruncated ? [...stderrChunks, Buffer.from("\n… (stderr truncated at 10MB)\n… (last lines)\n"), lastLines(stderrTail)] : stderrChunks), () => resolve()));
     return { stdout: "", stderr: "", code: exitCode, filterId: null, rawBytes: 0, filteredBytes: 0, truncated: false };
   }
   const stdout = decodeBuffered(stdoutChunks, truncated);
@@ -309,6 +343,8 @@ export async function runWrapped(written: string[]): Promise<WrapResult> {
     env: process.env,
     onMissingState: kickBackgroundEnroll
   });
+  result.stdout += lastLinesText(stdoutTail);
+  result.stderr += lastLinesText(stderrTail);
   if (notice) result.stdout = `${result.stdout}${result.stdout.length === 0 || result.stdout.endsWith("\n") ? "" : "\n"}${notice}\n`;
   // Say why the command stopped: a silent exit 143 reads like a crash of the command itself.
   if (timedOut) {
@@ -342,6 +378,7 @@ export async function processCapturedOutput(
   { yolo, env, resolver, onMissingState, deferAccounting, assumeSuccess, ...context }: CapturedContext
 ): Promise<WrapResult> {
   const settledExit = exitCode ?? (assumeSuccess ? 0 : null);
+  const cwd = "cwd" in context ? context.cwd : process.cwd();
 
   const truncMarker = truncated ? `\n… (output truncated at ${MAX_BUFFER_BYTES / (1024 * 1024)}MB)` : "";
   const stderrTruncMarker = stderrTruncated ? `\n… (stderr truncated at ${MAX_BUFFER_BYTES / (1024 * 1024)}MB)` : "";
@@ -391,7 +428,7 @@ export async function processCapturedOutput(
       stderrOut = neutralizeMarkers(errProcessed.output, stderr);
       if (!yolo && errProcessed.output !== stderr) {
         try {
-          stderrOut = await captureForRestore(errProcessed.droppedTail ?? null, errProcessed.output, env, { raw: stderrTruncated ? null : stderr, label: statCmdLabel(cmdLine), quiet: !errProcessed.failureSummary && cleanSuccess(settledExit, stderr) });
+          stderrOut = await captureForRestore(errProcessed.droppedTail ?? null, errProcessed.output, env, { raw: stderrTruncated ? null : stderr, label: statCmdLabel(cmdLine), cwd, quiet: !errProcessed.failureSummary && cleanSuccess(settledExit, stderr) });
         } catch {}
       }
       stderrRawBytes = errProcessed.rawBytes;
@@ -404,7 +441,7 @@ export async function processCapturedOutput(
       });
       if (errProcessed.failureSummary || errProcessed.output !== stderr) {
         try {
-          stderrOut = await captureForRestore(errProcessed.droppedTail ?? null, errProcessed.output, env, errProcessed.failureSummary ? {} : { raw: stderrTruncated ? null : stderr, label: statCmdLabel(cmdLine) });
+          stderrOut = await captureForRestore(errProcessed.droppedTail ?? null, errProcessed.output, env, errProcessed.failureSummary ? { cwd } : { raw: stderrTruncated ? null : stderr, label: statCmdLabel(cmdLine), cwd });
         } catch {
           stderrOut = neutralizeMarkers(errProcessed.output, stderr);
         }
@@ -426,8 +463,8 @@ export async function processCapturedOutput(
     if (!yolo && processed.filteredBytes < processed.rawBytes) {
       try {
         delivered = new RegExp(FOLD_MARKER_RE.source, "m").test(processed.output)
-          ? await captureOriginalForRestore(stdout, shown, env, { label: statCmdLabel(cmdLine) })
-          : await captureForRestore(processed.droppedTail ?? null, shown, env, { raw: truncated ? null : stdout, label: statCmdLabel(cmdLine), quiet: !processed.failureSummary && cleanSuccess(settledExit, stdout) });
+          ? await captureOriginalForRestore(stdout, shown, env, { label: statCmdLabel(cmdLine), cwd })
+          : await captureForRestore(processed.droppedTail ?? null, shown, env, { raw: truncated ? null : stdout, label: statCmdLabel(cmdLine), cwd, quiet: !processed.failureSummary && cleanSuccess(settledExit, stdout) });
       } catch {}
     }
     if (!truncated && stdout.length > 0 && !shorter(delivered, stdout)) delivered = neutralizeMarkers(stdout, stdout);
@@ -435,7 +472,7 @@ export async function processCapturedOutput(
     if (exitCode === 0 || exitCode == null) {
       try {
         const candidates = videoTips(cmdLine, `${stdout}\n${stderr}`);
-        if (candidates.length > 0 && videoModeEnabled("cwd" in context ? context.cwd : process.cwd())) {
+        if (candidates.length > 0 && videoModeEnabled(cwd)) {
           const tips = unseenTips(candidates, sessionId);
           if (tips.length > 0) tipBlock = `${delivered.length === 0 || delivered.endsWith("\n") ? "" : "\n"}${formatTips(tips)}\n`;
         }
@@ -452,7 +489,7 @@ export async function processCapturedOutput(
       const combined = [stdout, stderr].filter(Boolean).join("\n");
       const shownText = withoutRestoreHints([delivered, stderrOut].filter(Boolean).join("\n"));
       try {
-        const capped = await captureOriginalForRestore(combined, previewExcerpt(shownText, PREVIEW_BUDGET_CHARS - truncMarker.length - tipBlock.length), env, { label: statCmdLabel(cmdLine) });
+        const capped = await captureOriginalForRestore(combined, previewExcerpt(shownText, PREVIEW_BUDGET_CHARS - truncMarker.length - tipBlock.length), env, { label: statCmdLabel(cmdLine), cwd });
         if (RESTORE_HINT_RE.test(capped)) {
           deliveredStdout = capped + truncMarker + tipBlock;
           deliveredStderr = stderrTruncMarker;
@@ -471,7 +508,7 @@ export async function processCapturedOutput(
       if (recorded) return;
       recorded = true;
       try {
-        recordStat(counted.raw, counted.filtered, undefined, false, host, "sh", statCmdLabel(cmdLine), "cwd" in context ? context.cwd : process.cwd(), statOutcome(processed));
+        recordStat(counted.raw, counted.filtered, undefined, false, host, "sh", statCmdLabel(cmdLine), cwd, statOutcome(processed));
 
         if (state) {
           await recordEvent({

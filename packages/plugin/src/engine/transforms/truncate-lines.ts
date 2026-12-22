@@ -1,9 +1,12 @@
 // Kept whole only while small: a large minified document is still cut.
-const JSON_KEEP_MAX = 4096;
+export const JSON_KEEP_MAX = 4096;
 
 function isJsonValue(text: string): boolean {
+  return text.trim().length <= JSON_KEEP_MAX && isJsonDocument(text);
+}
+
+export function isJsonDocument(text: string): boolean {
   const t = text.trim();
-  if (t.length > JSON_KEEP_MAX) return false;
   if (!((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]")))) return false;
   try {
     JSON.parse(t);

@@ -1,7 +1,7 @@
 import type { FilterDef } from "./schema";
 import { stripAnsi } from "./transforms/strip-ansi";
 import { stripLinesMatching } from "./transforms/strip-lines";
-import { truncateLinesAt } from "./transforms/truncate-lines";
+import { isJsonDocument, truncateLinesAt } from "./transforms/truncate-lines";
 import { headTailLines, omissionMarker } from "./transforms/max-lines";
 import { foldSimilarRuns } from "./transforms/fold-similar";
 
@@ -14,12 +14,14 @@ import { smartCodeCollapse, looksLikeCode, foldPaddingMask } from "./transforms/
 import {
   dedupeAdjacent,
   collapseBlankRuns,
-  dropVerboseLogs
+  dropVerboseLogs,
+  looksLikeUnifiedDiff
 } from "./transforms/prompt-compress";
 import { getTransform } from "./transforms/registry";
 import { smartLs } from "./transforms/smart-ls";
 import "./transforms/smart-read";
 import "./transforms/smart-find";
+import "./transforms/path-list";
 import "./transforms/smart-wc";
 import "./transforms/smart-ctest";
 import "./transforms/smart-phpstan";
@@ -40,6 +42,8 @@ export function capMultiplier(verbosity: "normal" | "compact" | "minimal" | unde
 }
 
 const CAP_FLOOR = 20;
+const REPEATED_LINES_MIN = 8;
+const BLANK_LINES_MIN = 3;
 
 function compactTestSummary(lines: string[]): string[] {
   const [files, tests, started, elapsed] = lines.slice(-4);
@@ -49,7 +53,7 @@ function compactTestSummary(lines: string[]): string[] {
     !/^\s*Tests\s+([1-9]\d*) passed \(\1\)$/.test(tests) ||
     !/^\s*Start at\s+\d{2}:\d{2}:\d{2}$/.test(started)
   ) return lines;
-  const duration = /^(\s*Duration\s+\d+(?:\.\d+)?(?:ms|s)) \(transform [^\n]+\)$/.exec(elapsed)?.[1];
+  const duration = /^(\s*Duration\s+\d+(?:\.\d+)?(?:ms|s))(?: \([^()\n]+\))?$/.exec(elapsed)?.[1];
   if (!duration) return lines;
   const body = lines.slice(0, -4).filter((line, index) => index > 2 || !/^ RUN  v\d+\.\d+\.\d+(?:[\w.+-]*) .+$/.test(line));
   return [...body, files, tests, duration];
@@ -124,7 +128,8 @@ export function applyFilterWithTail(
     return { text: input, droppedTail: null };
   }
   const c = compile(def);
-  let text = !def.preserve_exact && input.includes("\r\n") ? input.replace(/\r\n/g, "\n") : input;
+  let text = !def.preserve_exact && input.includes("\r\n") && !/^@@+ -\d/m.test(input)
+    ? input.replace(/\r\n/g, "\n") : input;
   if (def.strip_ansi) text = stripAnsi(text);
 
   const trailingNewline = text.endsWith("\n");
@@ -137,12 +142,12 @@ export function applyFilterWithTail(
   }
   if (c.dropRegexes.length) lines = stripLinesMatching(lines, c.dropRegexes);
 
-  if (verbosity !== "normal" && !def.preserve_exact) {
-    lines = dedupeAdjacent(lines);
-    lines = collapseBlankRuns(lines);
+  if (verbosity !== "normal" && !def.preserve_exact && !isJsonDocument(text)) {
+    lines = dedupeAdjacent(lines, REPEATED_LINES_MIN);
+    lines = collapseBlankRuns(lines, BLANK_LINES_MIN);
   }
   if (verbosity === "minimal" && !def.preserve_exact) {
-    lines = dropVerboseLogs(lines);
+    if (def.slug !== "grep" && !looksLikeUnifiedDiff(lines)) lines = dropVerboseLogs(lines);
     if (def.slug === "vitest" || def.slug === "npm-test") lines = compactTestSummary(lines);
   }
 
@@ -159,7 +164,7 @@ export function applyFilterWithTail(
   }
 
   const keepNumbering = def.slug === "read-tool";
-  if (!keepNumbering) {
+  if (!keepNumbering && !def.preserve_exact) {
     const pad = foldPaddingMask(lines);
     if (pad.some(Boolean)) lines = lines.filter((_, i) => !pad[i]);
   }

@@ -54,7 +54,14 @@ on_empty = "git diff: no changes"
 
 [filters.git-show-blob]
 description = "Read a file at a revision like cat"
-match_command = "^git\\s+show\\s+(?:-\\S+\\s+)*[^\\s:-][^\\s:]*:[^\\s]+\\s*$"
+match_command = "^git\\s+show\\s+(?:-\\S+\\s+)*(?:[^\\s:'\"-][^\\s:]*:[^\\s]+|\"[^\\s:\"-][^:\"]*:[^\"]+\"|'[^\\s:'-][^:']*:[^']+')\\s*$|^git\\s+cat-file\\s+(?:-p|blob)\\s"
 priority = 70
 transform = "smart-read"
 max_lines = 200
+
+[filters.path-list]
+description = "Fold git and jj path lists by directory, keeping every path in order"
+match_command = "^git\\s+ls-files(?!.*\\s(?:-[A-Za-z]*[zsuktvf][A-Za-z]*|--(?:stage|unmerged|killed|eol|debug|format|resolve-undo))(?:[\\s=]|$))(?:\\s|$)|^git\\s+ls-tree(?=.*\\s--name-(?:only|status)(?:\\s|$))(?!.*\\s(?:-[A-Za-z]*z[A-Za-z]*|--format)(?:[\\s=]|$))\\s|^git\\s+diff(?=.*\\s--name-only(?:\\s|$))(?!.*\\s(?:-[zpu]|--(?:patch|stat|numstat|shortstat|dirstat|summary|name-status|raw))(?:[\\s=]|$))\\s|^jj(?:\\s+(?:--no-pager|--ignore-working-copy|(?:-R|--repository|--color)[\\s=]\\S+))*\\s+file\\s+list(?!.*\\s(?:-T\\S*|--template)(?:[\\s=]|$))(?:\\s|$)"
+priority = 70
+preserve_exact = true
+transform = "path-list"

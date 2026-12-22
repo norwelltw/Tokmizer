@@ -314,6 +314,7 @@ async function processAsExec(run: ExecEquivalent, payload: Payload, yolo: boolea
     }
   );
   const commit = held as (() => Promise<void>) | null;
+  const cwd = payload.cwd || (options.inferCwd === false ? undefined : process.cwd());
   const raw = [run.stdout, run.stderr].filter(Boolean).join("\n");
   const rawBytes = Buffer.byteLength(raw, "utf8");
   if (maxChars == null && result.filterId != null && payload.session_id && rawBytes >= MIN_BASH_OUTPUT_BYTES) {
@@ -322,7 +323,7 @@ async function processAsExec(run: ExecEquivalent, payload: Payload, yolo: boolea
       const notice = repeatNotice(earlier.cmd, rawBytes);
       if (yolo) return notice;
       const { captureOriginalForRestore } = await import("./post-tool-deps");
-      return captureOriginalForRestore(raw, notice);
+      return captureOriginalForRestore(raw, notice, undefined, { cwd });
     }
   }
   const merged = [result.stdout, result.stderr].filter(Boolean).join("\n");
@@ -441,6 +442,7 @@ async function processPayload(payload: Payload, options: PostToolUseOptions, max
   const cmd = pseudoCommand(payload);
   const toolSlug = `${payload.tool_name.toLowerCase()}-tool`;
   const synthetic = `${toolSlug}: ${cmd}`;
+  const cwd = payload.cwd || (options.inferCwd === false ? undefined : process.cwd());
   try {
     const result = await processOutput(synthetic, raw, allowed, {
       verbosity: settings.outputVerbosity,
@@ -452,7 +454,7 @@ async function processPayload(payload: Payload, options: PostToolUseOptions, max
       const earlier = rememberOutput(payload.session_id, payload.agent_id ?? "main", raw, shellCmd.split("\n")[0] ?? "");
       if (earlier) {
         const notice = repeatNotice(earlier.cmd, bytes);
-        return yolo ? notice : await captureOriginalForRestore(raw, notice);
+        return yolo ? notice : await captureOriginalForRestore(raw, notice, undefined, { cwd });
       }
     }
     const foldHint = new RegExp(FOLD_MARKER_RE.source, "m");
@@ -465,15 +467,15 @@ async function processPayload(payload: Payload, options: PostToolUseOptions, max
     let output: string | null;
     if (result.filteredBytes >= result.rawBytes) output = null;
     else if (yolo) output = neutralizeMarkers(result.output, raw);
-    else if (payload.tool_name === "Glob" || foldHint.test(result.output)) output = await captureOriginalForRestore(raw, shown, undefined, { label });
-    else output = await captureForRestore(result.droppedTail ?? null, shown, undefined, { raw, label, quiet: cleanSuccess(bashEndedNormally(payload) ? 0 : null, raw) });
+    else if (payload.tool_name === "Glob" || foldHint.test(result.output)) output = await captureOriginalForRestore(raw, shown, undefined, { label, cwd });
+    else output = await captureForRestore(result.droppedTail ?? null, shown, undefined, { raw, label, cwd, quiet: cleanSuccess(bashEndedNormally(payload) ? 0 : null, raw) });
     if (yolo && output != null) {
       output = extractOutput(buildUpdatedToolOutput(payload.tool_response, output, payload.tool_name) as Payload["tool_response"]);
     }
     if (output != null && Buffer.byteLength(output, "utf8") >= result.rawBytes) output = null;
     if (maxChars != null && (output == null || output.length > maxChars)) {
       if (yolo) return null;
-      const budgeted = await captureOriginalForRestore(raw, previewExcerpt(output == null ? raw : withoutRestoreHints(output), maxChars), undefined, { label });
+      const budgeted = await captureOriginalForRestore(raw, previewExcerpt(output == null ? raw : withoutRestoreHints(output), maxChars), undefined, { label, cwd });
       if (!BUDGET_HINT_RE.test(budgeted) || budgeted.length > maxChars) return null;
       output = budgeted;
     }
@@ -481,7 +483,6 @@ async function processPayload(payload: Payload, options: PostToolUseOptions, max
     const host = detectHost().host;
     const counted = countedSaving(result.rawBytes, deliveredBytes, hostOutputCapBytes(host));
     if (output != null) maybeNoteFirstSave(counted.raw, counted.filtered);
-    const cwd = payload.cwd || (options.inferCwd === false ? undefined : process.cwd());
     const kind = payload.tool_name === "Bash" ? "sh" : undefined;
     const deferred = options.deferAccounting;
     let recorded = false;

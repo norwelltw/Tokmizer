@@ -4,7 +4,7 @@ match_command = "^python3?(?:\\.\\d+)?(?!\\s+-m\\s+pytest\\b)(\\s|$)|^bash-tool:
 priority = 65
 strip_ansi = true
 strip_lines_matching = [
-  "^\\s*[\\^~]+\\s*$",
+  "^\\s{4,}[\\^~]+\\s*$",
   "^  File \"<frozen [^\"]*>\", line \\d+"
 ]
 transform = "squeeze-output"

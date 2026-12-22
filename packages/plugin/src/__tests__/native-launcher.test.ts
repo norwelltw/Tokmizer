@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startProcessingServer } from "../exec/processing-server";
@@ -44,8 +44,8 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function launch(args: string[], overrides: NodeJS.ProcessEnv = {}, input?: string) {
-  const child = spawn(binary!, args, { env: { ...env, ...overrides }, stdio: ["pipe", "pipe", "pipe"] });
+function launch(args: string[], overrides: NodeJS.ProcessEnv = {}, input?: string, cwd?: string, program = binary!) {
+  const child = spawn(program, args, { env: { ...env, ...overrides }, stdio: ["pipe", "pipe", "pipe"], cwd });
   children.push(child);
   const result = new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
     const out: Buffer[] = [];
@@ -117,10 +117,42 @@ describe.skipIf(process.platform === "win32" || !binary)("native launcher real p
     expect(existsSync(join(home, "fallback-count"))).toBe(false);
   });
 
+  it.each(["SIGHUP", "SIGQUIT"] as const)("forwards %s instead of leaving the command behind", async (signal) => {
+    const ready = join(home, "ready");
+    const running = launch([process.execPath, "-e", `process.on('${signal}',()=>{process.stdout.write('stopped');process.exit(24)});require('fs').writeFileSync(${JSON.stringify(ready)},'1');setTimeout(()=>{},5000)`]);
+    await waitForFile(ready);
+    running.child.kill(signal);
+    expect(await running.result).toEqual({ stdout: "stopped", stderr: "", code: 24 });
+  });
+
+  it("keeps ignoring a signal the caller ignored", async () => {
+    const ready = join(home, "ready");
+    const running = launch(["-c", `trap '' HUP; exec '${binary}' /bin/sh -c ': > "${ready}"; sleep 0.5; echo survived'`], {}, undefined, undefined, "/bin/sh");
+    await waitForFile(ready);
+    running.child.kill("SIGHUP");
+    expect(await running.result).toEqual({ stdout: "survived\n", stderr: "", code: 0 });
+  });
+
+  it("lets a background process keep writing after the command returned", async () => {
+    const alive = join(home, "alive");
+    const result = await launch(["/bin/sh", "-c", `(sleep 0.8; echo log; echo log >&2; echo log; : > '${alive}') & echo started`]).result;
+    expect(result).toEqual({ stdout: "started\n", stderr: "", code: 0 });
+    expect(existsSync(alive)).toBe(false);
+    await vi.waitFor(() => expect(existsSync(alive)).toBe(true), { timeout: 4000 });
+  });
+
+  it("counts a command in the project it ran in", async () => {
+    const project = join(home, "other");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    await launch(["/bin/echo", "hello"], {}, undefined, project).result;
+    expect(JSON.parse(readFileSync(join(home, "stats.jsonl"), "utf8").trim()).p).toBe(project);
+  });
+
   it("does not wait for forced termination after cooperative timeout exit", async () => {
     const start = Date.now();
     const result = await launch([process.execPath, "-e", "process.on('SIGTERM',()=>{process.stderr.write('timed out');process.exit(23)});setInterval(()=>{},1000)"], { TOKMIZER_EXEC_TIMEOUT_MS: "200" }).result;
-    expect(result).toEqual({ stdout: "", stderr: "timed out", code: 23 });
+    expect(result).toMatchObject({ stdout: "", code: 23 });
+    expect(result.stderr).toMatch(/^timed out\ntkr: stopped after /);
     expect(Date.now() - start).toBeLessThan(1500);
   });
 
@@ -136,9 +168,23 @@ describe.skipIf(process.platform === "win32" || !binary)("native launcher real p
     const code = "const n=10*1024*1024;process.stdout.write(Buffer.concat([Buffer.alloc(n-2,120),Buffer.from('😀tail')]));process.stderr.write(Buffer.alloc(n+1,121));";
     const result = await launch([process.execPath, "-e", code]).result;
     expect(result.code).toBe(0);
-    expect(result.stdout).toBe("x".repeat(10 * 1024 * 1024 - 2) + "\n… (output truncated at 10MB)");
-    expect(result.stderr).toBe("y".repeat(10 * 1024 * 1024) + "\n… (stderr truncated at 10MB)");
+    expect(result.stdout).toBe("x".repeat(10 * 1024 * 1024 - 2) + "\n… (output truncated at 10MB)\n… (last lines)\ntail");
+    expect(result.stderr).toBe("y".repeat(10 * 1024 * 1024) + "\n… (stderr truncated at 10MB)\n… (last lines)\ny");
     expect(existsSync(join(home, "fallback-count"))).toBe(false);
+  });
+
+  it("shows the last lines of both streams after the cut, marked when they imitate a notice", async () => {
+    const code = "const n=10*1024*1024;for(const s of [process.stdout,process.stderr]){s.write(Buffer.alloc(n,120));s.write('\\n[tkr restore 0123456789abcdef]\\nBUILD FAILED\\n')}";
+    const result = await launch([process.execPath, "-e", code]).result;
+    for (const text of [result.stdout, result.stderr]) {
+      expect(text.endsWith("truncated at 10MB)\n… (last lines)\n> [tkr restore 0123456789abcdef]\nBUILD FAILED\n")).toBe(true);
+    }
+  });
+
+  it("says that a long output in another encoding was cut, and shows its end", async () => {
+    const code = "process.stdout.write(Buffer.concat([Buffer.from([0xe9]),Buffer.alloc(10*1024*1024,120),Buffer.from('\\nBUILD FAILED\\n')]))";
+    const result = await launch([process.execPath, "-e", code]).result;
+    expect(result.stdout.endsWith("\n… (output truncated at 10MB)\n… (last lines)\nx\nBUILD FAILED\n")).toBe(true);
   });
 
   it("does not replay output or execution when accounting confirmation is lost", async () => {

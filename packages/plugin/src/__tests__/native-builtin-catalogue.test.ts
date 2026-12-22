@@ -105,6 +105,7 @@ describe.skipIf(process.platform === "win32" || !binary || !existsSync(PROCESSOR
     expect(existsSync(join(root, "fallback-count"))).toBe(false);
 
     withVerbosity("normal");
+    env.CLAUDECODE = "";
     expect(Buffer.byteLength(runNative(["terraform", "plan"]))).toBeGreaterThan(Buffer.byteLength(plan));
     expect(Buffer.byteLength(runNative(["gcloud", "compute", "instances", "list"]))).toBeGreaterThan(Buffer.byteLength(list));
     expect(existsSync(join(root, "fallback-count"))).toBe(false);

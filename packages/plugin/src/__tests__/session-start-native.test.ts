@@ -9,6 +9,8 @@ const here = dirname(fileURLToPath(new URL(import.meta.url)));
 const hookPath = join(here, "..", "..", "hooks", "on-session-start.mjs");
 const NODE_HOOKS = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/dist/hooks-host/pre-tool-use.js"' }] }] } });
 
+const NATIVE_HOOKS = NODE_HOOKS.replace('node \\"${CLAUDE_PLUGIN_ROOT}/dist/hooks-host/pre-tool-use.js\\"', '\\"${CLAUDE_PLUGIN_ROOT}/dist/bin/tkr-exec\\" --pre-tool-use');
+
 let root: string;
 let home: string;
 let ran: string;
@@ -36,6 +38,12 @@ function makeRoot(): string {
   writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "9.9.9" }));
   writeFileSync(join(dir, "scripts", "install-native.mjs"), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(join(dir, "ran"))}, process.argv.slice(2).join(" ") + "\\n");`);
   return dir;
+}
+
+function useNativeHooks(launcher: string | Buffer, mode = 0o755): void {
+  writeFileSync(join(root, "hooks", "hooks.json"), NATIVE_HOOKS);
+  mkdirSync(join(root, "dist", "bin"), { recursive: true });
+  for (const name of ["tkr-exec", "tkr-exec.exe"]) writeFileSync(join(root, "dist", "bin", name), launcher, { mode });
 }
 
 const markers = (): string[] => readdirSync(home).filter((name) => name.startsWith("native-attempt-"));
@@ -91,9 +99,32 @@ describe("native launcher from SessionStart", () => {
 
   it("does nothing when the native launcher is turned off or already in use", async () => {
     runHook({ TOKMIZER_NATIVE_EXEC: "0" });
-    writeFileSync(join(root, "hooks", "hooks.json"), NODE_HOOKS.replace('node \\"${CLAUDE_PLUGIN_ROOT}/dist/hooks-host/pre-tool-use.js\\"', '\\"${CLAUDE_PLUGIN_ROOT}/dist/bin/tkr-exec\\" --pre-tool-use'));
-    runHook();
+    useNativeHooks("#!/bin/sh\necho tokmizer-native 9.9.9 protocol=2\n");
+    if (process.platform !== "win32") runHook();
     await new Promise((r) => setTimeout(r, 300));
     expect(existsSync(ran)).toBe(false);
+  });
+
+  it("installs the native launcher when the hooks already call it but the shipped file is still the JavaScript copy", async () => {
+    useNativeHooks("#!/usr/bin/env node\n");
+    runHook();
+    expect(await waitFor(ran)).toBe(true);
+    expect(readFileSync(ran, "utf8")).toBe("--native-only\n");
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    ["built for another system", Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), 0o755],
+    ["that is not executable", "#!/bin/sh\necho tokmizer-native 9.9.9 protocol=2\n", 0o644],
+    ["of another version", "#!/bin/sh\necho tokmizer-native 9.9.8 protocol=2\n", 0o755]
+  ])("replaces a launcher %s", async (_name, launcher, mode) => {
+    useNativeHooks(launcher, mode);
+    runHook();
+    expect(await waitFor(ran)).toBe(true);
+  });
+
+  it("installs the native launcher when the hooks call a launcher that is missing", async () => {
+    writeFileSync(join(root, "hooks", "hooks.json"), NATIVE_HOOKS);
+    runHook();
+    expect(await waitFor(ran)).toBe(true);
   });
 });

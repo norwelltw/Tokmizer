@@ -56,6 +56,7 @@ import { loadRtkImport, renderRtkImportLine } from "../migrate/rtk-history";
 
 const BASE_URL = baseUrlFromEnv();
 const WATCH_SECONDS = 2;
+const SETUP_DONE = "Shell commands run by the agent now go through tokmizer. Check savings anytime with: tkr gain";
 
 async function bonusDoctorLines(): Promise<string[]> {
   const { AGENT_BONUSES, powerInstalled, reducerInstalled } = await import("../agent-bonuses");
@@ -1010,10 +1011,12 @@ async function main(): Promise<void> {
           ? invalid
           : `${hook === "present" ? `${label} hook already set` : "Added the tokmizer hook"} in ${file}.`,
         ...extra.lines,
-        cursor
-          ? "Cursor reloads hooks on its own; restart Cursor if the Hooks tab does not list it."
-          : "Restart Gemini CLI, then check it with /hooks panel.",
-        "Shell commands run by the agent now go through tokmizer. Check savings anytime with: tkr gain",
+        ...(hook === "error" ? [] : [
+          cursor
+            ? "Cursor reloads hooks on its own; restart Cursor if the Hooks tab does not list it."
+            : "Restart Gemini CLI, then check it with /hooks panel.",
+          SETUP_DONE
+        ]),
         "Tokmizer is free. No account is required.",
         ...(await noticeLines()),
         ""
@@ -1054,8 +1057,7 @@ async function main(): Promise<void> {
           ? invalid
           : `${status === "present" ? `${agentSetup.label} integration already set` : `Added the tokmizer ${agentSetup.label} integration`} in ${target}.`,
         ...agentExtra.lines,
-        agentSetup.next,
-        "Shell commands run by the agent now go through tokmizer. Check savings anytime with: tkr gain",
+        ...(status === "error" ? [] : [agentSetup.next, SETUP_DONE]),
         "Tokmizer is free. No account is required.",
         ...(await noticeLines()),
         ""
@@ -1093,8 +1095,7 @@ async function main(): Promise<void> {
           ? invalid
           : `${hook === "present" ? `${jsonAgent.label} hook already set` : "Added the tokmizer hook"} in ${files}.`,
         ...jsonExtra.lines,
-        jsonAgent.restart,
-        "Shell commands run by the agent now go through tokmizer. Check savings anytime with: tkr gain",
+        ...(hook === "error" ? [] : [jsonAgent.restart, SETUP_DONE]),
         "Tokmizer is free. No account is required.",
         ...(await noticeLines()),
         ""

@@ -47,6 +47,26 @@ function userFiles(root: string): string[] {
 }
 
 describe.skipIf(!existsSync(TKR))("tkr setup-<agent> installs /power and the reducer, uninstall removes them", () => {
+  it.each([
+    ["setup-qwen", ".qwen/settings.json"],
+    ["setup-cursor", ".cursor/hooks.json"],
+    ["setup-gemini", ".gemini/settings.json"]
+  ])("%s does not announce a hook it could not write", (setup, file) => {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), "{ broken");
+    const r = tkr(setup);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("Could not update");
+    expect(r.stdout).not.toContain("now go through tokmizer");
+  });
+
+  it("setup-vibe does not announce a hook it could not write", () => {
+    mkdirSync(join(dir, ".vibe", "hooks.toml"), { recursive: true });
+    const r = tkr("setup-vibe");
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain("now go through tokmizer");
+  });
+
   it("leaves no Tokmizer trace in agent files after tkr uninstall, and keeps user content", () => {
     const userRules = join(dir, ".vibe", "AGENTS.md");
     mkdirSync(dirname(userRules), { recursive: true });

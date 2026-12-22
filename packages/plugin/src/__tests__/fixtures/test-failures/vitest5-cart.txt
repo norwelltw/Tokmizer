@@ -1,0 +1,75 @@
+
+ RUN  v5.1.2 /work/app
+
+ ❯ src/cart/cart.test.js (4 tests | 3 failed) 35ms
+   ❯ cart (4)
+     × adds up line totals 15ms
+     × parses an empty payload 0ms
+     × keeps the order of items 1ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/cart/cart.test.js > cart > adds up line totals
+AssertionError: expected 7 to be 6 // Object.is equality
+
+- Expected
++ Received
+
+- 6
++ 7
+
+ ❯ src/cart/cart.test.js:5:43
+      3| describe("cart", () => {
+      4|   it("adds up line totals", () => {
+      5|     expect(total([{ price: 2, qty: 3 }])).toBe(6);
+       |                                           ^
+      6|   });
+      7|   it("parses an empty payload", () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  src/cart/cart.test.js > cart > parses an empty payload
+TypeError: cart payload is empty
+ ❯ parse src/cart/cart.js:5:20
+      3| }
+      4| export function parse(text) {
+      5|   if (!text) throw new TypeError("cart payload is empty");
+       |                    ^
+      6|   return JSON.parse(text);
+      7| }
+ ❯ src/cart/cart.test.js:8:12
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  src/cart/cart.test.js > cart > keeps the order of items
+AssertionError: expected { items: [ 'a', 'b' ], …(2) } to deeply equal { items: [ 'b', 'a' ], …(2) }
+
+- Expected
++ Received
+
+  {
+    "currency": "EUR",
+    "items": [
+-     "b",
+      "a",
++     "b",
+    ],
+    "total": 12,
+  }
+
+ ❯ src/cart/cart.test.js:11:63
+      9|   });
+     10|   it("keeps the order of items", () => {
+     11|     expect({ items: ["a", "b"], currency: "EUR", total: 12 }).toEqual(…
+       |                                                               ^
+     12|   });
+     13|   it("is empty by default", () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 1 passed (4)
+   Start at  14:41:06
+   Duration  491ms (import 64%, transform 21%, tests 14%, worker 1%)
+

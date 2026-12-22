@@ -8,6 +8,7 @@ const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
   cwd: pkgDir,
   encoding: "utf8",
+  shell: process.platform === "win32",
   maxBuffer: 32 * 1024 * 1024
 });
 

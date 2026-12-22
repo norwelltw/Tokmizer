@@ -8,7 +8,8 @@ import { tokmizerHome } from "../paths";
 import { yoloEnabled } from "../yolo-mode";
 import { videoLaunch } from "../video-launch";
 import { kickBackgroundEnroll, processCapturedOutput } from "./wrapper";
-import { buildPreToolUseOutput, claudeLaunchArgs, execInvocation, type PreToolUsePayload } from "../hooks-host/pre-tool-rewrite";
+import { claudeConfigDir } from "../claude-config-dir";
+import { buildPreToolUseOutput, claudeLaunchArgs, execInvocation, type ClaudeDirs, type PreToolUsePayload } from "../hooks-host/pre-tool-rewrite";
 import { postToolUseResponse, type PostToolUsePayload } from "../hooks-host/post-tool-process";
 import { isClaudeRead, routePreToolUse, routeReadAsync } from "../hooks-host/hook-router";
 import { recordUsageSync } from "../usage";
@@ -65,9 +66,19 @@ const PrepareHook = z.object({
   payload: z.record(z.string(), z.unknown()),
   claudeProjectDir: z.string().min(1).max(4096).optional(),
   claudeConfigDir: z.string().min(1).max(4096).optional(),
+  codexHome: z.string().min(1).max(4096).optional(),
   path: z.string().min(1).max(32768).optional(),
   claudePid: z.string().regex(/^[1-9]\d{0,9}$/).optional()
 }).strict();
+
+function callerDirs({ claudeProjectDir, claudeConfigDir: configDir, codexHome, payload }: z.infer<typeof PrepareHook>): ClaudeDirs {
+  const base = claudeProjectDir ?? (typeof payload.cwd === "string" ? payload.cwd : undefined);
+  return {
+    projectDir: claudeProjectDir,
+    configDir: configDir?.trim() ? claudeConfigDir({ CLAUDE_CONFIG_DIR: configDir, CLAUDE_PROJECT_DIR: base }) : undefined,
+    codexHome: codexHome ?? ""
+  };
+}
 
 const PreparePostHook = z.object({
   kind: z.literal("post-tool-use"),
@@ -230,7 +241,7 @@ export async function startProcessingServer(opts: {
             }
             opts.onActivity?.();
             let usage: { sessionId: string; routed: boolean } | undefined;
-            const routeOptions = { recordUsage: (sessionId: string, routed: boolean) => { usage = { sessionId, routed }; }, claudeDirs: { projectDir: candidate.claudeProjectDir, configDir: candidate.claudeConfigDir }, pathEnv: candidate.path ?? "", launchArgs: () => (candidate.claudePid ? claudeLaunchArgs({ CLAUDE_PID: candidate.claudePid }) : null) };
+            const routeOptions = { recordUsage: (sessionId: string, routed: boolean) => { usage = { sessionId, routed }; }, claudeDirs: callerDirs(candidate), pathEnv: candidate.path ?? "", launchArgs: () => (candidate.claudePid ? claudeLaunchArgs({ CLAUDE_PID: candidate.claudePid }) : null) };
             const deliver = (output: string) => {
               const response = Buffer.from(JSON.stringify({ ok: true, protocol: 2, output }));
               if (response.length > 1024 * 1024) throw new Error("hook response limit");
@@ -311,6 +322,7 @@ export async function startProcessingServer(opts: {
         const work = processCapturedOutput({ ...captured, argv: request.argv }, {
           env,
           yolo,
+          cwd: request.cwd,
           onMissingState: kickBackgroundEnroll,
           deferAccounting: (commit) => { account = commit; },
           resolver: async (cmd, allowed) => {

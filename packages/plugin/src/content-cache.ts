@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { maskSecrets } from "./learn/redact";
 import { READ_EDIT_NOTICE } from "./engine/read-notice";
+import { stripAnsi } from "./engine/transforms/strip-ansi";
 import { contentCacheDir, contentCacheFile, restoreConfigFile, tokmizerHome } from "./paths";
 import { yoloEnabled } from "./yolo-mode";
 
@@ -95,7 +96,7 @@ export async function writeContentCache(
   hash: string,
   content: string,
   env: NodeJS.ProcessEnv = process.env,
-  info: { partial?: boolean; label?: string | undefined; cwd?: string } = {}
+  info: { partial?: boolean; label?: string | undefined; cwd?: string | undefined } = {}
 ): Promise<boolean> {
   if (yoloEnabled()) return false;
   if (!HASH_RE.test(hash)) return false;
@@ -129,7 +130,7 @@ export async function writeContentCache(
     lines: splitLines(content).length,
     partial: info.partial === true,
     ...(info.label ? { label: info.label.slice(0, 40) } : {}),
-    project: projectRoot(info.cwd)
+    ...("cwd" in info && !info.cwd ? {} : { project: projectRoot(info.cwd) })
   };
   try {
     await writeFile(metaFile(hash), JSON.stringify(meta), { mode: 0o600 });
@@ -142,8 +143,8 @@ function ccrDisabled(env: NodeJS.ProcessEnv): boolean {
   return disabled === "1" || disabled === "true" || yoloEnabled() || readRestoreConfig().disabled === true;
 }
 
-const MARKER_LOOKALIKE_RE = /^(?=\[tkr |\[tokmizer\])/gm;
-const NOTICE_LINE_RE = /^\[(?:tkr:|same output as )/;
+const MARKER_LOOKALIKE_RE = /^(?=(?:\x1b\[[0-9;]*m)*(?:\[tkr |\[tokmizer\]))/gm;
+const NOTICE_LINE_RE = /^(?:\x1b\[[0-9;]*m)*\[(?:tkr:|same output as )/;
 const NOTICE_KINDS: ReadonlyArray<(line: string) => boolean> = [
   (line) => line === READ_EDIT_NOTICE,
   (line) => /^\[tkr: previous log line repeated \d+ additional times\]$/.test(line),
@@ -153,13 +154,13 @@ const NOTICE_KINDS: ReadonlyArray<(line: string) => boolean> = [
 export function neutralizeMarkers(text: string, input: string | null | undefined): string {
   const marked = text.replace(MARKER_LOOKALIKE_RE, "> ");
   if (!marked.includes("[tkr:") && !marked.includes("[same output as ")) return marked;
-  const inputLines = input == null ? null : input.split("\n").map((line) => line.replace(/\r$/, "")).filter((line) => NOTICE_LINE_RE.test(line));
+  const inputLines = input == null ? null : input.split(/[\n\r\u2028\u2029]/).map(stripAnsi).filter((line) => NOTICE_LINE_RE.test(line));
   const genuine = (line: string): boolean => {
     if (inputLines == null) return false;
     const kind = NOTICE_KINDS.find((matches) => matches(line));
     return kind != null && !inputLines.some(kind);
   };
-  return marked.split("\n").map((line) => (NOTICE_LINE_RE.test(line) && !genuine(line) ? `> ${line}` : line)).join("\n");
+  return marked.split(/([\n\r\u2028\u2029])/).map((line) => (NOTICE_LINE_RE.test(line) && !genuine(line) ? `> ${line}` : line)).join("");
 }
 
 /** Note appended when the original is too large to keep, so the omission is not mistaken for a recoverable one. */
@@ -180,9 +181,11 @@ function exceedsEntryLimit(content: string, env: NodeJS.ProcessEnv): number | nu
   return bytes > contentCacheLimits(env).entryMaxBytes ? bytes : null;
 }
 
-async function storeEntry(content: string, partial: boolean, label: string | undefined, env: NodeJS.ProcessEnv): Promise<string | null> {
+type RestoreSource = { label?: string | undefined; cwd?: string | undefined };
+
+async function storeEntry(content: string, partial: boolean, source: RestoreSource, env: NodeJS.ProcessEnv): Promise<string | null> {
   const hash = createHash("sha256").update(content).digest("hex").slice(0, 16);
-  return (await writeContentCache(hash, content, env, { partial, label })) ? hash : null;
+  return (await writeContentCache(hash, content, env, { partial, label: source.label, ...("cwd" in source ? { cwd: source.cwd } : {}) })) ? hash : null;
 }
 
 /** Restore hint on its own line, always newline-terminated, with no leading blank line. */
@@ -195,6 +198,16 @@ const FAILURE_WORD_RE = /✕|✗|×|\bFAIL\b|\bERROR\b|\bFATAL\b|\bError|\berror
 const ZERO_FAILURES_RE = /\b0 (?:failed|failures?|errors?)\b|\b(?:failed|failures?|errors?)\s*[:=]?\s*0\b|\bNo errors? found\b/gi;
 const VISIBLE_CUT_RE = /^… \(?\d+ more lines omitted\)?$|^… \d+ similar log lines dropped(?:, no errors)? …$/m;
 
+const CUT_LINE_RE = /…$| ×\d+$|^… .+ …$|^\s*… \(repeated \d+x\)$/;
+
+function visiblyCut(compressed: string, raw: string | null | undefined): boolean {
+  if (VISIBLE_CUT_RE.test(compressed)) return true;
+  const cuts = compressed.split("\n").filter((line) => CUT_LINE_RE.test(line));
+  if (!raw || cuts.length === 0) return cuts.length > 0;
+  const own = new Set(stripAnsi(raw).split(/\r?\n/));
+  return cuts.some((line) => !own.has(line));
+}
+
 export function cleanSuccess(exitCode: number | null | undefined, text: string): boolean {
   return exitCode === 0 && !text.split("\n").some((line) => FAILURE_WORD_RE.test(line.replace(ZERO_FAILURES_RE, "")));
 }
@@ -203,19 +216,19 @@ export async function captureForRestore(
   droppedTail: string | null,
   compressed: string,
   env: NodeJS.ProcessEnv = process.env,
-  source: { raw?: string | null | undefined; label?: string | undefined; quiet?: boolean } = {}
+  source: RestoreSource & { raw?: string | null | undefined; quiet?: boolean } = {}
 ): Promise<string> {
   compressed = neutralizeMarkers(compressed, source.raw);
   if (ccrDisabled(env)) return compressed;
   if (!droppedTail) return compressed;
-  if (source.quiet && VISIBLE_CUT_RE.test(compressed)) source = { ...source, quiet: false };
+  if (source.quiet && visiblyCut(compressed, source.raw)) source = { ...source, quiet: false };
   const hint = (hash: string): string => restoreHint(compressed, hash);
   if (Buffer.byteLength(droppedTail, "utf8") <= Buffer.byteLength(hint("0".repeat(16)), "utf8")) return compressed;
   if (source.raw) {
-    const full = await storeEntry(source.raw, false, source.label, env);
+    const full = await storeEntry(source.raw, false, source, env);
     if (full) return source.quiet ? compressed : `${compressed}${hint(full)}`;
   }
-  const tail = await storeEntry(droppedTail, true, source.label, env);
+  const tail = await storeEntry(droppedTail, true, source, env);
   if (tail) return source.quiet ? compressed : `${compressed}${hint(tail)}`;
   if (yoloEnabled()) return compressed;
   const big = exceedsEntryLimit(source.raw || droppedTail, env);
@@ -227,12 +240,12 @@ export async function captureOriginalForRestore(
   original: string | null,
   compressed: string,
   env: NodeJS.ProcessEnv = process.env,
-  source: { label?: string | undefined } = {}
+  source: RestoreSource = {}
 ): Promise<string> {
   compressed = neutralizeMarkers(compressed, original);
   if (ccrDisabled(env)) return compressed;
   if (!original) return compressed;
-  const hash = await storeEntry(original, false, source.label, env);
+  const hash = await storeEntry(original, false, source, env);
   if (hash) return `${compressed}${restoreHint(compressed, hash)}`;
   if (yoloEnabled()) return compressed;
   const big = exceedsEntryLimit(original, env);

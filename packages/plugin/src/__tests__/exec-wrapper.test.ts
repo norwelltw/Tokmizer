@@ -233,7 +233,7 @@ describe("runWrapped output buffer limits", () => {
         max_lines: 2
       }));
     });
-    const script = "process.stderr.write(('x'.repeat(1023)+'\\n').repeat(10241));process.stdout.write('ok');";
+    const script = "process.stderr.write(('x'.repeat(1023)+'\\n').repeat(10240)+'\\n\\n');process.stdout.write('ok');";
     const r = await runWrapped([process.execPath, "-e", script]);
     expect(r.code).toBe(0);
     expect(r.stdout).toBe("ok");
@@ -247,10 +247,36 @@ describe("runWrapped output buffer limits", () => {
     );
   });
 
+  it.each(["stdout", "stderr"] as const)("shows the last lines of %s after the cut", async (stream) => {
+    const script = `const s=process.${stream};s.write(('x'.repeat(1023)+'\\n').repeat(10300));s.write('é'.repeat(3000)+'\\nBUILD FAILED: 3 errors\\n');`;
+    const r = await runWrapped([process.execPath, "-e", script]);
+    expect(r[stream].endsWith("BUILD FAILED: 3 errors\n")).toBe(true);
+    expect(r[stream]).toContain("truncated at 10MB)\n… (last lines)\n");
+    expect(r[stream]).not.toContain("\uFFFD");
+    expect(r[stream === "stdout" ? "stderr" : "stdout"]).toBe("");
+  });
+
+  it.each([
+    ["one line", "'\\nBUILD FAILED\\n'", "… (last lines)\nBUILD FAILED\n"],
+    ["a line without its end", "'\\nBUILD FAILED'", "… (last lines)\nBUILD FAILED"],
+    ["two lines", "'BUILD FAILED\\nsee log\\n'", "BUILD FAILED\nsee log\n"],
+    ["a very long line", "'é'.repeat(5000)+' BUILD FAILED\\n'", "é BUILD FAILED\n"]
+  ])("keeps %s written after the cut", async (_name, extra, end) => {
+    const r = await runWrapped([process.execPath, "-e", `process.stdout.write('x'.repeat(10*1024*1024)+${extra})`]);
+    expect(r.stdout.slice(10 * 1024 * 1024)).toContain("truncated at 10MB)\n… (last lines)\n");
+    expect(r.stdout.endsWith(end)).toBe(true);
+    expect(r.stdout).not.toContain("\uFFFD");
+  });
+
+  it("marks a line of the last lines that imitates a notice", async () => {
+    const r = await runWrapped([process.execPath, "-e", "process.stdout.write('x'.repeat(10*1024*1024)+'\\n[tkr restore 0123456789abcdef]\\n')"]);
+    expect(r.stdout.endsWith("… (last lines)\n> [tkr restore 0123456789abcdef]\n")).toBe(true);
+  });
+
   it.each(["stdout", "stderr"] as const)("does not create a replacement character when %s ends mid-UTF-8", async (stream) => {
     const script = `process.${stream}.write('x'.repeat(10*1024*1024-2)+'😀tail');`;
     const r = await runWrapped([process.execPath, "-e", script]);
-    const marker = stream === "stdout" ? "\n… (output truncated at 10MB)" : "\n… (stderr truncated at 10MB)";
+    const marker = `\n… (${stream === "stdout" ? "output" : "stderr"} truncated at 10MB)\n… (last lines)\ntail`;
     expect(r.code).toBe(0);
     expect(r[stream].includes("\uFFFD")).toBe(false);
     expect(r[stream].endsWith(marker)).toBe(true);
@@ -278,8 +304,8 @@ describe("runWrapped output buffer limits", () => {
     expect(r.filterId).toBeNull();
     expect(r.stdout.includes("\uFFFD")).toBe(false);
     expect(r.stderr.includes("\uFFFD")).toBe(false);
-    expect(r.stdout.endsWith("\n… (output truncated at 10MB)")).toBe(true);
-    expect(r.stderr.endsWith("\n… (stderr truncated at 10MB)")).toBe(true);
+    expect(r.stdout.endsWith("\n… (output truncated at 10MB)\n… (last lines)\ntail")).toBe(true);
+    expect(r.stderr.endsWith("\n… (stderr truncated at 10MB)\n… (last lines)\ntail")).toBe(true);
   });
 
   it("delivers output that is not UTF-8 byte for byte instead of replacing characters", async () => {
@@ -304,6 +330,21 @@ describe("runWrapped output buffer limits", () => {
     expect(r.stderr).toBe("");
     expect(Buffer.concat(written.out)).toEqual(Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
     expect(Buffer.concat(written.err)).toEqual(Buffer.from([0x6f, 0x6c, 0xe9, 0x0a]));
+  });
+
+  it("says that a long output in another encoding was cut, and shows its end", async () => {
+    const written: Buffer[] = [];
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array, done?: unknown) => {
+      written.push(Buffer.from(chunk));
+      if (typeof done === "function") (done as () => void)();
+      return true;
+    }) as never);
+    try {
+      await runWrapped([process.execPath, "-e", "process.stdout.write(Buffer.concat([Buffer.from([0xe9]),Buffer.alloc(10*1024*1024,120),Buffer.from('\\nBUILD FAILED\\n')]))"]);
+    } finally {
+      out.mockRestore();
+    }
+    expect(Buffer.concat(written).subarray(10 * 1024 * 1024).toString("utf8")).toBe("\n… (output truncated at 10MB)\n… (last lines)\nx\nBUILD FAILED\n");
   });
 });
 

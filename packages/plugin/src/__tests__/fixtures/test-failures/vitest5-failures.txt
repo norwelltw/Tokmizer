@@ -1,0 +1,124 @@
+
+ RUN  v5.1.2 /work/app
+
+ ❯ src/cart/cart.test.js (4 tests | 3 failed) 7ms
+   ❯ cart (4)
+     × adds up line totals 4ms
+     × parses an empty payload 0ms
+     × keeps the order of items 1ms
+ ❯ src/broken.test.js (0 test)
+stdout | src/user/user.test.js > user > logs
+cache miss for user 42
+
+ ❯ src/user/user.test.js (6 tests | 2 failed | 1 skipped) 6ms
+   ❯ user (6)
+     × loads the profile 2ms
+     × logs 2ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/broken.test.js [ src/broken.test.js ]
+Error: Cannot find module './nope.js' imported from /work/app/src/broken.test.js
+ ❯ src/broken.test.js:1:1
+      1| import { missing } from "./nope.js";
+       | ^
+      2| import { it } from "vitest";
+      3| it("never runs", () => missing());
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/6]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 5 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/cart/cart.test.js > cart > adds up line totals
+AssertionError: expected 7 to be 6 // Object.is equality
+
+- Expected
++ Received
+
+- 6
++ 7
+
+ ❯ src/cart/cart.test.js:5:43
+      3| describe("cart", () => {
+      4|   it("adds up line totals", () => {
+      5|     expect(total([{ price: 2, qty: 3 }])).toBe(6);
+       |                                           ^
+      6|   });
+      7|   it("parses an empty payload", () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/6]⎯
+
+ FAIL  src/cart/cart.test.js > cart > parses an empty payload
+TypeError: cart payload is empty
+ ❯ parse src/cart/cart.js:5:20
+      3| }
+      4| export function parse(text) {
+      5|   if (!text) throw new TypeError("cart payload is empty");
+       |                    ^
+      6|   return JSON.parse(text);
+      7| }
+ ❯ src/cart/cart.test.js:8:12
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/6]⎯
+
+ FAIL  src/cart/cart.test.js > cart > keeps the order of items
+AssertionError: expected { items: [ 'a', 'b' ], …(2) } to deeply equal { items: [ 'b', 'a' ], …(2) }
+
+- Expected
++ Received
+
+  {
+    "currency": "EUR",
+    "items": [
+-     "b",
+      "a",
++     "b",
+    ],
+    "total": 12,
+  }
+
+ ❯ src/cart/cart.test.js:11:63
+      9|   });
+     10|   it("keeps the order of items", () => {
+     11|     expect({ items: ["a", "b"], currency: "EUR", total: 12 }).toEqual(…
+       |                                                               ^
+     12|   });
+     13|   it("is empty by default", () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/6]⎯
+
+ FAIL  src/user/user.test.js > user > loads the profile
+Error: 503 from profile service
+ ❯ src/user/user.test.js:4:44
+      2| describe("user", () => {
+      3|   it("loads the profile", async () => {
+      4|     const load = vi.fn().mockRejectedValue(new Error("503 from profile…
+       |                                            ^
+      5|     await load();
+      6|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/6]⎯
+
+ FAIL  src/user/user.test.js > user > logs
+AssertionError: expected 'a' to be 'b' // Object.is equality
+
+Expected: "b"
+Received: "a"
+
+ ❯ src/user/user.test.js:8:73
+      6|   });
+      7|   it.each([1, 2, 3])("accepts id %i", (id) => { expect(id).toBeGreater…
+      8|   it("logs", () => { console.log("cache miss for user 42"); expect("a"…
+       |                                                                         ^
+      9|   it.skip("later", () => {});
+     10| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/6]⎯
+
+
+ Test Files  3 failed | 1 passed (4)
+      Tests  5 failed | 16 passed | 1 skipped (22)
+   Start at  14:41:06
+   Duration  535ms (transform 77%, import 15%, tests 5%, worker 3%)
+

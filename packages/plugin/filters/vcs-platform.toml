@@ -29,11 +29,17 @@ truncate_lines_at = 200
 max_lines = 80
 
 [filters.jj]
-description = "Compact Jujutsu output"
-match_command = "^jj(\\s|$)"
+description = "Compact jj log and jj op log (default view only)"
+match_command = "^jj(?:\\s+(?:--no-pager|--ignore-working-copy|(?:-R|--repository|--color)[\\s=]\\S+))*\\s+(?:op(?:eration)?\\s+)?log(?!.*\\s(?:-[A-Za-z]*[psTd]\\S*|--(?:patch|summary|stat|git|color-words|name-only|types|tool|template|op-diff))(?:[\\s=]|$))(?:\\s|$)"
 priority = 55
 strip_ansi = true
 max_lines = 100
+
+[filters.jj-exact]
+description = "Keep every other jj output (diffs, status, files) complete"
+match_command = "^jj(\\s|$)"
+priority = 50
+preserve_exact = true
 
 [filters.gt]
 description = "Compact Graphite CLI output (drop tree spacer lines)"

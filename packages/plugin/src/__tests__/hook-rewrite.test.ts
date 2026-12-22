@@ -315,7 +315,7 @@ describe("Codex rewrite is limited to read-only commands", () => {
       chmodSync(join(bin, name), 0o755);
     }
     try {
-      for (const c of ["git log -n 30", "cd /repo && git diff HEAD~1", "grep -rn foo src", "cat a.md", "rg -n foo src", "git log | sort"]) {
+      for (const c of ["git log -n 30", "cd /repo && git diff HEAD~1", "grep -rn foo src", "cat a.md", "rg -n foo src", "git log --oneline | sort", "grep -E 'a{1,3}' a.md", "git show HEAD@{1}"]) {
         expect(buildPreToolUseOutput(p(c), "codex", "tkr-exec", () => {}, {}, bin), c).not.toBeNull();
       }
     } finally {
@@ -324,7 +324,8 @@ describe("Codex rewrite is limited to read-only commands", () => {
   });
 
   it("leaves any command that can change things to Codex's own rules", () => {
-    for (const c of ["git push origin main", "git log && git push", "rm -rf build", "git branch -D x", "cat a > b && git log", "sed -i s/a/b/ f", "curl -X POST https://x", "cat a 1>out", "git log >> x", "find . -name '*.tmp' -delete", "find . -exec rm {} ;", "sort -o f f", "npm test", "npx vitest run x", "pytest", "rg --pre ./x foo", "rg -z foo", "yq -i .a=1 f.yml", "git log --output=x", "git diff --ext-diff", "git -c core.pager=x log", "GIT_EXTERNAL_DIFF=./x git diff", "sort --compress-program=./x f", "tree -o out", "uniq a b", "cat $(rm -rf x)", "cat `rm -rf x`", "grep x \"$(touch y)\"", "git log --format=%H $(touch z)", "file -C -m magic", "yq -s '.a' f.yml", "rg '--pre=./x' foo", "rg \"--pre\" ./x foo", "find . -ex''ec rm {} +", "find . \\-delete", "git \"--output=x\" log", "g\\it push", "'git' push", "tree -R -H . ."]) {
+    for (const c of ["git push origin main", "git log && git push", "rm -rf build", "git branch -D x", "cat a > b && git log", "sed -i s/a/b/ f", "curl -X POST https://x", "cat a 1>out", "git log >> x", "find . -name '*.tmp' -delete", "find . -exec rm {} ;", "sort -o f f", "npm test", "npx vitest run x", "pytest", "rg --pre ./x foo", "rg -z foo", "yq -i .a=1 f.yml", "git log --output=x", "git diff --ext-diff", "git -c core.pager=x log", "GIT_EXTERNAL_DIFF=./x git diff", "sort --compress-program=./x f", "tree -o out", "uniq a b", "cat $(rm -rf x)", "cat `rm -rf x`", "grep x \"$(touch y)\"", "git log --format=%H $(touch z)", "file -C -m magic", "yq -s '.a' f.yml", "rg '--pre=./x' foo", "rg \"--pre\" ./x foo", "find . -ex''ec rm {} +", "find . \\-delete", "git \"--output=x\" log", "g\\it push", "'git' push", "tree -R -H . .",
+      "find . -maxdepth 0 {-exec,touch,x,\\;}", "find . {-delete,}", "sort {-o,out}{,} y", "sort {-{o,o},out} y", "sort {-o,out} y", "sort '\\' {-o,out} '\\' y", "sort --outp=x y", "sort --compress-prog=./x y", "git diff --outpu=x", "git log --ext-d", "git grep -O./x foo", "git grep -nO./x foo", "tree -ao x", "yq --in-place -y .a=1 f", "file -bC -m magic"]) {
       expect(buildPreToolUseOutput(p(c), "codex", "tkr-exec"), c).toBeNull();
     }
   });

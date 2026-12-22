@@ -52,6 +52,7 @@ function baseEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     TOKMIZER_HOME: tkrHome,
     TOKMIZER_NETWORK: "0",
     TOKMIZER_AUTO_UPDATE: "0",
+    TOKMIZER_NATIVE_EXEC: "0",
     TOKMIZER_POSTINSTALL_HEAL: "1",
     STUB_LOG: stubLog,
     PATH: `/usr/bin:/bin:${nodeDir}`,

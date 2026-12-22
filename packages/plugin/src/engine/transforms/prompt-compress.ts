@@ -71,16 +71,20 @@ export function condenseLogNoise(lines: string[]): string[] {
   return out;
 }
 
-const HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/;
+const HUNK_HEADER_RE = /^@@+(?: -\d+(?:,\d+)?)+ \+\d+(?:,\d+)? @@/;
 
 /** Unified diffs depend on exact line counts per hunk, so blank/duplicate collapsing must not touch them. */
 export function looksLikeUnifiedDiff(lines: string[]): boolean {
   return lines.some((l) => HUNK_HEADER_RE.test(l));
 }
 
-export function dedupeAdjacent(lines: string[]): string[] {
+export function dedupeAdjacent(lines: string[], minRun = 2): string[] {
   if (lines.length === 0 || looksLikeUnifiedDiff(lines)) return lines;
   const out: string[] = [];
+  const flush = (line: string, run: number): void => {
+    if (run >= minRun) out.push(line.trim() ? `${line} ×${run}` : line);
+    else for (let i = 0; i < run; i++) out.push(line);
+  };
   let run = 1;
   let prev = lines[0]!;
   for (let i = 1; i < lines.length; i++) {
@@ -88,26 +92,28 @@ export function dedupeAdjacent(lines: string[]): string[] {
       run += 1;
       continue;
     }
-    out.push(run > 1 && prev.trim() ? `${prev} ×${run}` : prev);
+    flush(prev, run);
     prev = lines[i]!;
     run = 1;
   }
-  out.push(run > 1 && prev.trim() ? `${prev} ×${run}` : prev);
+  flush(prev, run);
   return out;
 }
 
-export function collapseBlankRuns(lines: string[]): string[] {
+export function collapseBlankRuns(lines: string[], minRun = 1): string[] {
   if (looksLikeUnifiedDiff(lines)) return lines;
   const out: string[] = [];
-  let blanks = 0;
+  let blanks: string[] = [];
   for (const l of lines) {
     if (l.trim() === "") {
-      blanks += 1;
+      blanks.push(l);
       continue;
     }
-    if (blanks > 0) out.push("");
-    blanks = 0;
+    if (blanks.length >= minRun) out.push("");
+    else out.push(...blanks);
+    blanks = [];
     out.push(l);
   }
+  if (blanks.length < minRun) out.push(...blanks);
   return out;
 }

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 pub const CAP: usize = 10 * 1024 * 1024;
 pub const METADATA_CAP: usize = 64 * 1024;
+const TAIL_CAP: usize = 4096;
 pub const CAPTURING_ENV: &str = "TOKMIZER_EXEC_CAPTURING";
 const POST_CAP: usize = CAP + 2 * 1024 * 1024;
 const SPAWN_WAIT: Duration = Duration::from_millis(80);
@@ -51,6 +52,7 @@ impl Descriptor {
 
 pub struct Capture {
     pub bytes: Vec<u8>,
+    pub tail: Vec<u8>,
     pub truncated: bool,
     /// Stdout only: bytes that are not text go straight out, untouched.
     pub stream_binary: bool,
@@ -61,6 +63,7 @@ impl Capture {
     pub fn new() -> Self {
         Self {
             bytes: Vec::new(),
+            tail: Vec::new(),
             truncated: false,
             stream_binary: false,
             raw: false,
@@ -88,7 +91,41 @@ impl Capture {
         let available = CAP - self.bytes.len();
         self.bytes
             .extend_from_slice(&bytes[..bytes.len().min(available)]);
-        self.truncated |= bytes.len() > available;
+        if bytes.len() > available {
+            self.truncated = true;
+            let extra = &bytes[available..];
+            self.tail
+                .extend_from_slice(&extra[extra.len().saturating_sub(TAIL_CAP)..]);
+            let surplus = self.tail.len().saturating_sub(TAIL_CAP);
+            self.tail.drain(..surplus);
+        }
+    }
+
+    pub fn last_lines(&self) -> String {
+        let text = String::from_utf8_lossy(self.last_bytes());
+        if text.trim().is_empty() {
+            return String::new();
+        }
+        format!("\n… (last lines)\n{}", neutralize_markers(&text))
+    }
+
+    pub fn last_bytes(&self) -> &[u8] {
+        let mut from = 0;
+        if self.tail.len() == TAIL_CAP {
+            from = self
+                .tail
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(0, |at| at + 1);
+        }
+        if from == self.tail.len() {
+            from = 0;
+        }
+        while from < self.tail.len() && self.tail[from] & 0xc0 == 0x80 {
+            from += 1;
+        }
+        let last = &self.tail[from..];
+        last.strip_prefix(b"\n").unwrap_or(last)
     }
 
     /// False for text in another encoding (Latin-1 source, a legacy log): decoding it would
@@ -114,6 +151,29 @@ impl Capture {
         }
         String::from_utf8_lossy(bytes).into_owned()
     }
+}
+
+fn neutralize_markers(text: &str) -> String {
+    const MARKERS: [&str; 4] = ["[tkr ", "[tokmizer]", "[tkr:", "[same output as "];
+    text.split_inclusive(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .map(|line| {
+            let mut start = line;
+            while let Some((codes, rest)) = start
+                .strip_prefix("\x1b[")
+                .and_then(|rest| rest.split_once('m'))
+            {
+                if !codes.bytes().all(|b| b.is_ascii_digit() || b == b';') {
+                    break;
+                }
+                start = rest;
+            }
+            if MARKERS.iter().any(|marker| start.starts_with(marker)) {
+                format!("> {line}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect()
 }
 
 pub trait Channel {
@@ -420,6 +480,7 @@ fn hook_response(input: &[u8]) -> Option<(Stream, String)> {
     for (variable, field, limit) in [
         ("CLAUDE_PROJECT_DIR", "claudeProjectDir", 4096),
         ("CLAUDE_CONFIG_DIR", "claudeConfigDir", 4096),
+        ("CODEX_HOME", "codexHome", 4096),
         ("PATH", "path", 32768),
         ("CLAUDE_PID", "claudePid", 10),
     ] {
@@ -778,8 +839,18 @@ pub fn run(args: &[OsString]) -> Option<i32> {
     }
     if !out.is_utf8() || !err.is_utf8() {
         let _ = io::stdout().write_all(&out.bytes);
+        if out.truncated {
+            let _ = io::stdout()
+                .write_all("\n… (output truncated at 10MB)\n… (last lines)\n".as_bytes());
+            let _ = io::stdout().write_all(out.last_bytes());
+        }
         let _ = io::stdout().flush();
         let _ = io::stderr().write_all(&err.bytes);
+        if err.truncated {
+            let _ = io::stderr()
+                .write_all("\n… (stderr truncated at 10MB)\n… (last lines)\n".as_bytes());
+            let _ = io::stderr().write_all(err.last_bytes());
+        }
         let _ = io::stderr().flush();
         return Some(code);
     }
@@ -788,7 +859,7 @@ pub fn run(args: &[OsString]) -> Option<i32> {
     let flags = u32::from(out.truncated) | (u32::from(err.truncated) << 1);
     let processed = process(&mut stream, &stdout, &stderr, flags, code);
     let acknowledge = processed.is_ok();
-    let delivered = processed.unwrap_or_else(|_| {
+    let mut delivered = processed.unwrap_or_else(|_| {
         if out.truncated {
             stdout.push_str("\n… (output truncated at 10MB)");
         }
@@ -797,6 +868,8 @@ pub fn run(args: &[OsString]) -> Option<i32> {
         }
         (stdout.into_bytes(), stderr.into_bytes())
     });
+    delivered.0.extend_from_slice(out.last_lines().as_bytes());
+    delivered.1.extend_from_slice(err.last_lines().as_bytes());
     for result in [
         io::stdout().write_all(&delivered.0),
         io::stderr().write_all(&delivered.1),
@@ -940,6 +1013,18 @@ mod tests {
         assert_eq!(capture.bytes.len(), CAP);
         assert!(capture.truncated);
         assert_eq!(capture.text().len(), CAP - 2);
+        assert_eq!(capture.last_lines(), "\n… (last lines)\ntail");
+        capture.append(&vec![b'y'; 3 * super::TAIL_CAP]);
+        capture.append("\nBUILD FAILED: 3 errors\n".as_bytes());
+        assert_eq!(
+            capture.last_lines(),
+            "\n… (last lines)\nBUILD FAILED: 3 errors\n"
+        );
+        assert!(capture.tail.len() <= super::TAIL_CAP);
+        capture.append(b"\x1b[0m[tkr restore 2]\n[tkr restore 0123456789abcdef]\r[tkr restore 1]\n [tkr x\n[tokmizer] a\n[tkr: b\n[same output as `c`\n");
+        assert!(capture.last_lines().ends_with(
+            "\n> \x1b[0m[tkr restore 2]\n> [tkr restore 0123456789abcdef]\r> [tkr restore 1]\n [tkr x\n> [tokmizer] a\n> [tkr: b\n> [same output as `c`\n"
+        ));
     }
 
     #[test]

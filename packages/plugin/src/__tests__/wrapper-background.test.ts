@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -58,6 +58,14 @@ describe.runIf(unix)("runWrapped with background descendants", () => {
     const result = await runWrapped(["sh", "-c", "(sleep 0.05; echo late) & echo early"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toBe("early\nlate\n");
+  });
+
+  it("lets a descendant keep writing after the command returned", async () => {
+    const alive = join(dir, "alive");
+    const result = await runWrapped(["sh", "-c", `(sleep 0.8; echo log; echo log >&2; echo log; : > '${alive}') & echo started`]);
+    expect(result.stdout).toBe("started\n");
+    expect(existsSync(alive)).toBe(false);
+    await vi.waitFor(() => expect(existsSync(alive)).toBe(true), { timeout: 4000 });
   });
 });
 

@@ -56,7 +56,7 @@ describe("structured mode separation", () => {
   it("leaves capped JSON and its restoration fragment unchanged", async () => {
     const def = FilterDef.parse({ slug: "gh", match_command: ".*", max_lines: 30 });
     setFilterResolver(async () => ({ ...def, matchRegex: /.*/ }));
-    const output = JSON.stringify(Array.from({ length: 100 }, (_, i) => `record-${i}`), null, 4);
+    const output = JSON.stringify(Array.from({ length: 1000 }, (_, i) => `record-${i}`), null, 4);
     const before = applyFilterWithTail(output, def, { verbosity: "minimal" });
     const result = await processOutput("gh api repos/demo/project/issues", output, null, { verbosity: "minimal", exitCode: 0 });
     expect(result.output).toBe(before.text);

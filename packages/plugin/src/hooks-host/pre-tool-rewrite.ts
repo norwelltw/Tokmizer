@@ -92,7 +92,7 @@ function scriptChainsOutput(script: string): boolean {
   return producing.length > 1;
 }
 
-type HeadCheck = (head: string, segment?: string) => boolean;
+type HeadCheck = { (head: string, segment?: string): boolean; refuses?: (segment: string) => boolean };
 
 function unwrapShellScript(trimmed: string, exec: string, depth: number, headOk: HeadCheck, onWrap?: WrapSink): string | null {
   if (depth >= MAX_SHELL_DEPTH) return null;
@@ -168,8 +168,26 @@ function isLongRunningCommand(words: string[]): boolean {
   }
 }
 
-function isStreamingCommand(trimmed: string, head: string): boolean {
-  const base = basename(head);
+const STREAM_WRAPPERS = new Set(["nice", "timeout", "gtimeout", "stdbuf", "nohup", "time", "command"]);
+
+function withoutStreamWrappers(segment: string): string {
+  const words = segment.trim().split(/\s+/);
+  let i = 0;
+  while (i < words.length - 1 && STREAM_WRAPPERS.has(basename(words[i]!))) {
+    const wrapper = basename(words[i]!);
+    i += 1;
+    while (i < words.length - 1 && words[i]!.startsWith("-")) {
+      const valued = (wrapper === "nice" && /^(?:-n|--adjustment)$/.test(words[i]!)) || (wrapper.endsWith("timeout") && /^(?:-[ks]|--kill-after|--signal)$/.test(words[i]!)) || (wrapper === "stdbuf" && /^(?:-[ioe]|--input|--output|--error)$/.test(words[i]!));
+      i += valued ? 2 : 1;
+    }
+    if (wrapper.endsWith("timeout")) i += 1;
+  }
+  return words.slice(i).join(" ");
+}
+
+function isStreamingCommand(segment: string): boolean {
+  const trimmed = withoutStreamWrappers(segment);
+  const base = basename(firstWord(trimmed));
   if (base === "tail") return TAIL_FOLLOW_RE.test(trimmed);
   if (base === "journalctl") return STREAM_FOLLOW_RE.test(trimmed);
   if (base === "stern") return true;
@@ -377,6 +395,10 @@ const COMPOUND_OPEN = new Set(["{", "for", "while", "until", "if", "case", "sele
 const COMPOUND_CLOSE = new Set(["}", "done", "fi", "esac"]);
 const COMPOUND_PREFIX = new Set(["then", "do", "else", "elif", "!", "time", "{", "if", "while", "until"]);
 
+function commandWord(segment: string): string {
+  return segment.trim().split(/\s+/).find((word) => !COMPOUND_PREFIX.has(word)) ?? "";
+}
+
 function outputCaptured(segs: Segment[], s: number): boolean {
   const next = segs[s + 1];
   return hasTopLevelRedirect(segs[s]!.text) || (next?.kind === "sep" && (next.text === "|" || next.text === "|&"));
@@ -408,7 +430,7 @@ function rewriteAt(cmd: string, exec: string, depth: number, headOk: HeadCheck, 
   if (FUNC_DEF_ANYWHERE.test(cmd)) return cmd;
   const segs = splitTopLevel(cmd);
   // `exec > file` redirects the shell itself: every later command writes into that file.
-  if (segs.some((seg) => seg.kind !== "sep" && firstWord(seg.text.trim()) === "exec" && hasTopLevelRedirect(seg.text))) return cmd;
+  if (segs.some((seg) => seg.kind !== "sep" && commandWord(seg.text) === "exec" && hasTopLevelRedirect(seg.text))) return cmd;
   const frozen = capturedCompoundSegments(segs);
   const out: string[] = [];
   for (let s = 0; s < segs.length; s++) {
@@ -426,7 +448,7 @@ function rewriteAt(cmd: string, exec: string, depth: number, headOk: HeadCheck, 
     const next = segs[s + 1];
     const midPipe = next?.kind === "sep" && (next.text === "|" || next.text === "|&");
     const backgrounded = next?.kind === "sep" && next.text === "&";
-    const unwrapped = !midPipe && !backgrounded && !hasTopLevelRedirect(seg.text) && !seg.text.includes("<(") && !seg.text.includes(">(")
+    const unwrapped = !midPipe && !backgrounded && !hasTopLevelRedirect(seg.text) && !seg.text.includes("<(") && !seg.text.includes(">(") && !headOk.refuses?.(trimmed)
       ? unwrapShellScript(trimmed, exec, depth, headOk, onWrap)
       : null;
     if (unwrapped !== null) {
@@ -445,7 +467,7 @@ function rewriteAt(cmd: string, exec: string, depth: number, headOk: HeadCheck, 
       head.startsWith("<") ||
       head.startsWith(">") ||
       FUNC_DEF_RE.test(trimmed) ||
-      isStreamingCommand(trimmed, head) ||
+      isStreamingCommand(trimmed) ||
       head.endsWith(")") ||
       midPipe ||
       backgrounded ||
@@ -487,12 +509,12 @@ const READONLY_GIT = new Set([
 ]);
 const UNSAFE_OPTIONS: Record<string, RegExp> = {
   find: /^-(?:delete|exec|execdir|ok|okdir|fprint|fls)/,
-  sort: /^(?:-[^-]*o|--output|--compress-program)/,
+  sort: /^(?:-[^-]*o|--o|--co)/,
   rg: /^(?:--pre|--hostname-bin|-[^-]*z|--search-zip)/,
-  yq: /^(?:-[^-]*[is]|--inplace|--split-exp)/,
-  file: /^(?:-C|--compile)/,
-  tree: /^(?:-o|--output|-R$|-H$)/,
-  git: /^(?:--output|--ext-diff|--textconv|-c$|--exec-path|--git-dir|--work-tree)/,
+  yq: /^(?:-[^-]*[is]|--in(?!dent)|--sp)/,
+  file: /^(?:-[^-]*C|--co)/,
+  tree: /^(?:-[^-]*[oRH]|--output)/,
+  git: /^(?:--o(?!neline$)|--ext|--textc|-c$|--exec-path|--git-dir|--work-tree)/,
   eslint: /^--fix/
 };
 const SCRIPT_TASKS = ["test", "run test", "run build", "run lint", "run typecheck"];
@@ -510,7 +532,8 @@ const BUILD_TEST_TASKS: Record<string, ReadonlySet<string>> = {
 const BUILD_TEST_HEADS = new Set(["pytest", "tsc", "vitest", "jest", "eslint", "mypy"]);
 
 function readOnlyCommand(cmd: string, buildsAndTests: boolean, depth = 0): boolean {
-  if (/\$|`|<\(|>\(|\\\r?\n/.test(cmd)) return false;
+  if (/\$|`|<\(|>\(|\\\r?\n|(?:^|[\s;&|()])#/.test(cmd)) return false;
+  if (cmd.includes("{") && (cmd.includes("\\") || /\{.*(?:,|\.\.)/s.test(cmd.replace(/'[^']*'|"[^"]*"/g, "")))) return false;
   if (/>/.test(cmd.replace(/2>&1|[12]?>\s*\/dev\/null/g, ""))) return false;
   for (const seg of splitTopLevel(cmd)) {
     if (seg.kind === "sep") continue;
@@ -556,7 +579,7 @@ export function buildPreToolUseOutput(
   const cwd = typeof cwdField === "string" && cwdField ? cwdField : undefined;
   const sessionId = typeof payload.session_id === "string" && payload.session_id ? payload.session_id : "unknown";
   const permissionMode = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined;
-  const restore = host === "claude-code" ? bundledRestore(cmd, cwd, pathEnv) : null;
+  const restore = host === "claude-code" ? bundledRestore(cmd, cwd, pathEnv, undefined, claudeDirs) : null;
   if (restore) return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, command: restore } } });
   const decision = rewriteShellDecision(cmd, { host, sessionId, cwd, claudeDirs, pathEnv, permissionMode }, exec, recordUsage);
   if (!decision) return null;
@@ -579,10 +602,13 @@ export function bundledRestore(
   cmd: string,
   cwd: string | undefined,
   pathEnv: string | undefined,
-  script: string = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "tkr.js")
+  script: string = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "tkr.js"),
+  claudeDirs: ClaudeDirs = currentClaudeDirs()
 ): string | null {
   const match = RESTORE_CMD_RE.exec(cmd.trim());
   if (!match || resolvableHead("tkr", cwd, pathEnv)) return null;
+  const rules = claudeRules(cwd ?? process.cwd(), claudeDirs);
+  if (rules !== "unreadable" && (rules.guards ?? []).some((matches) => matches(cmd))) return null;
   if (!singleBinary() && !existsSync(script)) return null;
   return `${selfInvocation(script).map(shQuote).join(" ")} restore ${match[1]!.trim()}`;
 }
@@ -742,7 +768,7 @@ function stringList(value: unknown): string[] | null {
   return value.filter((v): v is string => typeof v === "string");
 }
 
-export type ClaudeDirs = { projectDir?: string | undefined; configDir?: string | undefined };
+export type ClaudeDirs = { projectDir?: string | undefined; configDir?: string | undefined; codexHome?: string | undefined };
 
 export function currentClaudeDirs(): ClaudeDirs {
   return { projectDir: process.env.CLAUDE_PROJECT_DIR, configDir: process.env.CLAUDE_CONFIG_DIR?.trim() ? claudeConfigDir() : undefined };
@@ -783,6 +809,29 @@ export function claudeReadUnrestricted(cwd: string, dirs: ClaudeDirs = currentCl
   return claudeSettingsGroups(cwd, dirs).every(([files]) => readRuleFiles(files, false, collect, true) !== "unreadable");
 }
 
+const FILE_RULE_RE = /^\s*(?:Read|Edit|Write|MultiEdit|NotebookEdit)\b/;
+const FILE_COMMANDS = new Set([
+  "cat", "bat", "batcat", "head", "tail", "less", "more", "nl", "tac", "sed", "gsed", "awk", "gawk", "mawk",
+  "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "ast-grep", "sort", "uniq", "wc", "cut", "paste", "column", "tr", "join", "comm",
+  "diff", "cmp", "colordiff", "delta", "strings", "hexdump", "xxd", "od", "base64", "jq", "yq", "xmllint", "file", "stat", "ls", "eza", "exa", "tree", "find", "fd",
+  "md5", "md5sum", "shasum", "sha1sum", "sha256sum", "tee", "cp", "mv", "ln", "rm", "rmdir", "mkdir", "touch", "truncate", "dd", "install", "rsync", "chmod", "chown", "tar", "zip", "unzip", "gzip", "gunzip", "zcat"
+]);
+
+const TOOLS_WITH_SUBCOMMANDS = new Set([
+  "git", "gh", "glab", "npm", "pnpm", "yarn", "bun", "npx", "cargo", "go", "docker", "docker-compose", "podman", "kubectl", "helm", "terraform",
+  "pip", "pip3", "brew", "vitest", "jest", "pytest", "tsc", "eslint", "prettier", "gradle", "mvn", "dotnet"
+]);
+const RUNS_ANOTHER_COMMAND = new Set(["exec", "dlx", "x", "-c", "--call", "--no-index"]);
+
+function namesFileCommand(cmd: string): boolean {
+  return cmd.replace(/\\\r?\n/g, "").replace(/['"\\]/g, "").split(/[;&|(){}<>`$!\n]+/).some((part) => {
+    const words = part.split(/\s+/).filter(Boolean).map(basename);
+    while (words.length > 0 && (COMPOUND_PREFIX.has(words[0]!) || ASSIGN_RE.test(words[0]!))) words.shift();
+    if (TOOLS_WITH_SUBCOMMANDS.has(words[0] ?? "") && !words.some((word) => RUNS_ANOTHER_COMMAND.has(word))) return false;
+    return words.some((word) => FILE_COMMANDS.has(word)) || words.includes("--no-index");
+  });
+}
+
 function claudeRules(cwd: string, dirs: ClaudeDirs): RuleSet {
   type Scope = ClaudeScope;
   if (osPolicyPresent()) return "unreadable";
@@ -802,6 +851,7 @@ function claudeRules(cwd: string, dirs: ClaudeDirs): RuleSet {
       const list = stringList(permissions[key]);
       if (!list) return false;
       for (const rule of list) {
+        if (key !== "allow" && FILE_RULE_RE.test(rule)) matchers.push(namesFileCommand);
         const m = /^\s*Bash\s*(?:\(([\s\S]*)\))?\s*$/.exec(rule);
         if (!m) continue;
         if (key !== "allow") matchers.push(globMatcher((m[1] ?? "*").replace(/:\*$/, " *")));
@@ -934,7 +984,7 @@ function geminiPolicyMatchers(raw: string, matchers: Matcher[]): boolean {
       } catch {
         return false;
       }
-      matchers.push((cmd) => re.test(JSON.stringify({ command: cmd })) || matchesAnyStart(re, cmd));
+      matchers.push((cmd) => re.test(JSON.stringify({ command: cmd })) || matchesAnyStart((text) => re.test(text), cmd));
     }
   }
   return true;
@@ -1033,11 +1083,13 @@ function opencodeAgentFilesMentionPermissions(dirs: string[]): boolean {
 function opencodeRules(cwd: string): RuleSet {
   const globalDir = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
   const projectDirs = ancestors(cwd);
-  const configDirs = [globalDir, ...projectDirs.map((d) => join(d, ".opencode"))];
+  const customDir = process.env.OPENCODE_CONFIG_DIR;
+  const configDirs = [globalDir, ...(customDir ? [customDir] : []), ...projectDirs.map((d) => join(d, ".opencode"))];
   if (opencodeAgentFilesMentionPermissions(configDirs)) return "unreadable";
   const names = ["opencode.json", "opencode.jsonc", "config.json"];
   const files = [
     ...names.map((n) => join(globalDir, n)),
+    ...(customDir ? names.map((n) => join(customDir, n)) : []),
     process.env.OPENCODE_CONFIG,
     ...projectDirs.flatMap((d) => [...names.slice(0, 2).map((n) => join(d, n)), ...names.slice(0, 2).map((n) => join(d, ".opencode", n))])
   ].filter((f): f is string => !!f);
@@ -1081,7 +1133,7 @@ function antigravityRules(): RuleSet {
         } catch {
           return false;
         }
-        matchers.push((cmd) => matchesAnyStart(re, cmd));
+        matchers.push((cmd) => matchesAnyStart((text) => re.test(text), cmd));
       }
     }
     return true;
@@ -1132,7 +1184,7 @@ function codexPatternMatcher(pattern: StarlarkValue | undefined): Matcher | null
     parts.push(`(?:${alternatives.map(escapeRegex).join("|")})`);
   }
   const re = new RegExp(`^${parts.join(" ")}(?= |$)`);
-  return (cmd) => matchesAnyStart(re, cmd);
+  return (cmd) => matchesAnyStart((text) => re.test(text), cmd);
 }
 
 function codexRuleMatchers(raw: string, matchers: Matcher[]): boolean {
@@ -1207,8 +1259,8 @@ function codexRequirementMatchers(raw: string, matchers: Matcher[]): boolean {
   return true;
 }
 
-function codexRules(cwd: string): RuleSet {
-  const home = process.env.CODEX_HOME || join(homedir(), ".codex");
+function codexRules(cwd: string, { codexHome = process.env.CODEX_HOME }: ClaudeDirs): RuleSet {
+  const home = codexHome || join(homedir(), ".codex");
   const dirs = [join(home, "rules"), ...ancestors(cwd).map((dir) => join(dir, ".codex", "rules"))];
   const matchers: Matcher[] = [];
   let requirements: string | null = null;
@@ -1243,11 +1295,27 @@ function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function globRegex(pattern: string): RegExp {
+function globTest(pattern: string): (text: string) => boolean {
   const norm = pattern.trim().replace(/\s+/g, " ");
-  const tail = norm.endsWith(" *") && norm.length > 2;
-  const body = (tail ? norm.slice(0, -2) : norm).split("*").map(escapeRegex).join("[\\s\\S]*");
-  return new RegExp(`^${body}${tail ? "(?: [\\s\\S]*)?" : ""}(?= |$)`);
+  const pieces = (norm.endsWith(" *") && norm.length > 2 ? norm.slice(0, -2) : norm).split("*");
+  const first = pieces[0]!;
+  const last = pieces.length > 1 ? pieces.pop()! : null;
+  const middle = pieces.slice(1);
+  const ends = (text: string, at: number): boolean => at === text.length || text[at] === " ";
+  return (text) => {
+    if (!text.startsWith(first)) return false;
+    let at = first.length;
+    if (last === null) return ends(text, at);
+    for (const piece of middle) {
+      const found = text.indexOf(piece, at);
+      if (found < 0) return false;
+      at = found + piece.length;
+    }
+    for (let found = text.indexOf(last, at); found >= 0; found = text.indexOf(last, found + 1)) {
+      if (ends(text, found + last.length)) return true;
+    }
+    return false;
+  };
 }
 
 const MAX_MATCH_WORDS = 512;
@@ -1257,20 +1325,35 @@ function commandWords(cmd: string): string[][] {
   return [words, words.map(basename)];
 }
 
-function matchesAnyStart(re: RegExp, cmd: string): boolean {
-  if (re.test(cmd) || re.test(cmd.trim().replace(/\s+/g, " "))) return true;
-  for (const words of commandWords(cmd)) {
-    if (words.length > MAX_MATCH_WORDS) return true;
-    for (let i = 0; i < words.length; i++) {
-      if (re.test(words.slice(i).join(" "))) return true;
-    }
+let lastStarts: { cmd: string; starts: Set<string>; tooLong: boolean } | null = null;
+
+function commandStarts(cmd: string): { starts: Set<string>; tooLong: boolean } {
+  if (lastStarts?.cmd === cmd) return lastStarts;
+  const starts = new Set<string>();
+  let tooLong = false;
+  const add = (words: string[]): void => {
+    if (words.length > MAX_MATCH_WORDS) tooLong = true;
+    else for (let i = 0; i < words.length; i++) starts.add(words.slice(i).join(" "));
+  };
+  for (const form of new Set([cmd, cmd.replace(/\\\r?\n/g, "")])) {
+    starts.add(form).add(form.trim().replace(/\s+/g, " "));
+    for (const part of new Set([...splitTopLevel(form).map((seg) => seg.text), ...form.split(/[;&|()`\n]+/)])) add(part.trim().split(/\s+/));
+    commandWords(form).forEach(add);
   }
+  lastStarts = { cmd, starts, tooLong };
+  return lastStarts;
+}
+
+function matchesAnyStart(test: (text: string) => boolean, cmd: string): boolean {
+  const { starts, tooLong } = commandStarts(cmd);
+  if (tooLong) return true;
+  for (const start of starts) if (test(start)) return true;
   return false;
 }
 
 function globMatcher(pattern: string): Matcher {
-  const re = globRegex(pattern);
-  return (cmd) => matchesAnyStart(re, cmd);
+  const test = globTest(pattern);
+  return (cmd) => matchesAnyStart(test, cmd);
 }
 
 function exactMatcher(pattern: string): Matcher | null {
@@ -1335,7 +1418,7 @@ function rewriteWithoutPrompt(rules: RuleSet, context: RewriteContext): boolean 
 // In a linked worktree (.git is a file), Claude Code's isolation guard refuses a
 // command whose launcher it does not know when a git word is among its operands.
 // Such segments stay as typed; their output is still shortened after the run.
-const GIT_WORD_RE = /(?:^|[\s/])git(?:\.exe|\.real|-[a-z][\w-]*)?(?=\s|$)/;
+const GIT_WORD_RE = /(?:^|[\s/'"`;&|(])git(?:\.exe|\.real|-[a-z][\w-]*)?(?=[\s`;&|)]|$)/;
 
 function inLinkedWorktree(cwd: string | undefined): boolean {
   if (!cwd) return false;
@@ -1354,13 +1437,16 @@ function headCheck(context: RewriteContext, dirs: ClaudeDirs): HeadCheck {
   const pathEnv = "pathEnv" in context ? context.pathEnv : process.env.PATH;
   let names: ShellNames | undefined;
   let linked: boolean | undefined;
-  return (head, segment) => {
+  const refuses = (segment: string): boolean =>
+    context.host === "claude-code" && GIT_WORD_RE.test(segment) && (linked ??= inLinkedWorktree(context.cwd));
+  const check = (head: string, segment?: string): boolean => {
     if (context.host !== "claude-code") return resolvableHead(head, context.cwd, pathEnv);
-    if (segment !== undefined && GIT_WORD_RE.test(segment) && (linked ??= inLinkedWorktree(context.cwd))) return false;
+    if (segment !== undefined && refuses(segment)) return false;
     names ??= claudeShellNames(dirs.configDir);
     if (!resolvableHead(head, context.cwd, pathEnv) && !names.paths.some((path) => resolvableHead(head, context.cwd, path))) return false;
     return head.includes("/") || !shadowedByShell(head, names);
   };
+  return Object.assign(check, { refuses });
 }
 
 const SIMPLE_COMMAND_RE = /^[^\s;&|<>()$`\\{}*?[\]~#!]+(?: [^\s;&|<>()$`\\{}*?[\]~#!]+)*$/;
@@ -1395,8 +1481,8 @@ export function rewriteShellDecision(
   const allowedBy = narrowAllowRule(rules, cmd, context);
   let rewritten = allowedBy || ruleGate(rules, cmd, context.host) ? rewrite(cmd, exec, headCheck(context, dirs)) : cmd;
   if (rewritten !== cmd && rules !== "unreadable" && (allowedBy
-    ? (rules.guards ?? []).some((matches) => matches(rewritten))
-    : rules.matchers.some((matches) => matches(rewritten)) || (rules.allow ?? []).some((matches) => matches(rewritten) && !matches(cmd)))) rewritten = cmd;
+    ? (rules.guards ?? []).some((matches) => matches !== namesFileCommand && matches(rewritten))
+    : rules.matchers.some((matches) => matches !== namesFileCommand && matches(rewritten)) || (rules.allow ?? []).some((matches) => matches(rewritten) && !matches(cmd)))) rewritten = cmd;
   recordUsage(context.sessionId, rewritten !== cmd);
   if (rewritten === cmd) return null;
   if (allowedBy) return { command: rewritten, allowedBy };

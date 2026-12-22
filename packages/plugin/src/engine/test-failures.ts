@@ -193,6 +193,8 @@ function parseVitest(lines: string[]): Parsed | null {
       }
     }
   }
+  const failedFiles = countMatches(lines, /^\s*Test Files\s+(\d+) failed/) ?? 0;
+  if (counted === 0 && reported === null && failures.length >= failedFiles && failures.every((f) => f.name === "(suite)")) counted = failures.length;
   return { failures, summary, reported, counted };
 }
 
@@ -490,7 +492,9 @@ function pytestTotals(text: string, summary: SummaryLine[]): number {
 
 function parsePytest(lines: string[]): Parsed | null {
   if (!lines.some((l) => /^={3,} (?:FAILURES|ERRORS|short test summary info) ={3,}$/.test(l) || PYTEST_ENTRY_RE.test(l))) return null;
-  const blocks = new Map<string, string[]>();
+  const blocks: { header: string; lines: string[]; used: boolean; at: number }[] = [];
+  const hasEntries = lines.some((l) => PYTEST_ENTRY_RE.test(l));
+  const width = lines.find((l) => /^={3,} (?:FAILURES|ERRORS) ={3,}$/.test(l))?.length ?? 0;
   const entries: { kind: string; id: string; msg: string | null; inline: string[] }[] = [];
   const summary: SummaryLine[] = [];
   let section = "";
@@ -501,21 +505,17 @@ function parsePytest(lines: string[]): Parsed | null {
   const SECTION_TOTALS_RE = /\b\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)\b|no tests ran/;
   const PLAIN_SECTION_RE = /^(?:FAILURES|ERRORS|short test summary info|warnings summary|test session starts|PASSES)$/;
   // Only the final summary counts: the last banner, or (quiet mode) a bare last line.
-  let finalAt = -1;
-  for (let i = lines.length - 1; i >= 0 && finalAt < 0; i--) {
-    const m = /^={3,} (.+?) ={3,}$/.exec(lines[i]!);
-    if (m && !PLAIN_SECTION_RE.test(m[1]!) && SECTION_TOTALS_RE.test(m[1]!)) finalAt = i;
-  }
-  if (finalAt < 0) {
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i]!.trim()) continue;
-      if (TOTALS_RE.test(lines[i]!.trim())) finalAt = i;
-      break;
+  let finalAt = lines.length - 1;
+  while (finalAt >= 0 && !lines[finalAt]!.trim()) finalAt -= 1;
+  if (finalAt >= 0 && !TOTALS_RE.test(lines[finalAt]!.trim())) {
+    for (; finalAt >= 0; finalAt--) {
+      const m = /^=+ (.+?) =+$/.exec(lines[finalAt]!);
+      if (m && lines[finalAt]!.length >= width - 2 && !PLAIN_SECTION_RE.test(m[1]!) && SECTION_TOTALS_RE.test(m[1]!)) break;
     }
   }
   for (const [at, line] of lines.entries()) {
-    const sec = /^={3,} (.+?) ={3,}$/.exec(line);
-    if (sec) {
+    const sec = /^=+ (.+?) =+$/.exec(line);
+    if (sec && (at === finalAt || PLAIN_SECTION_RE.test(sec[1]!) || (/^={3,} .* ={3,}$/.test(line) && line.length >= width - 2))) {
       section = sec[1]!;
       block = null;
       last = null;
@@ -532,10 +532,10 @@ function parsePytest(lines: string[]): Parsed | null {
       summary.push(summaryLine(line.replace(/^!+ | !+$/g, "")));
       continue;
     }
-    const header = /^_{3,} (.+?) _{3,}$/.exec(line);
-    if (header && (section === "FAILURES" || section === "ERRORS")) {
+    const header = /^_+ (?!_ )(.+?) _+$/.exec(line);
+    if (header && (section === "FAILURES" || section === "ERRORS") && (line.length >= width - 2 || (!hasEntries && /^_{3,} .* _{3,}$/.test(line)))) {
       block = [];
-      blocks.set(header[1]!, block);
+      blocks.push({ header: header[1]!, lines: block, used: false, at });
       continue;
     }
     const entry = PYTEST_ENTRY_RE.exec(line);
@@ -553,23 +553,29 @@ function parsePytest(lines: string[]): Parsed | null {
     if (last && /^E(?:\s|$)/.test(line)) last.inline.push(line);
     else if (last && line.trim()) last = null;
   }
-  const used = new Set<string>();
   const failures: Failure[] = [];
   const seen = new Set<string>();
+  const byHeader = new Map<string, typeof blocks>();
+  for (const b of blocks) {
+    const same = byHeader.get(b.header);
+    if (same) same.push(b);
+    else byHeader.set(b.header, [b]);
+  }
   for (const e of entries) {
     if (seen.has(e.id)) continue;
     seen.add(e.id);
     const [file, ...parts] = e.id.split("::");
     const joined = parts.join(".");
-    const key = [joined, `ERROR collecting ${e.id}`, `ERROR at setup of ${joined}`, `ERROR at teardown of ${joined}`]
-      .find((k) => k && blocks.has(k) && !used.has(k));
-    if (key) used.add(key);
-    const { body, loc } = classifyPy(key ? blocks.get(key)! : e.inline, e.msg);
+    const headers = [joined, `ERROR collecting ${e.id}`, `ERROR at setup of ${joined}`, `ERROR at teardown of ${joined}`];
+    const open = headers.flatMap((header) => byHeader.get(header) ?? []).filter((b) => !b.used).sort((a, b) => a.at - b.at);
+    const found = open.find((b) => b.lines.some((l) => l.startsWith(`${file!}:`))) ?? open[0];
+    if (found) found.used = true;
+    const { body, loc } = classifyPy(found ? found.lines : e.inline, e.msg);
     const name = parts.length ? parts.join("::") : "(collection)";
     failures.push({ file: file!, name: e.kind === "ERROR" ? `${name} [error]` : name, loc, body, exact: true });
   }
-  for (const [header, block] of blocks) {
-    if (used.has(header)) continue;
+  for (const { header, lines: block, used } of blocks) {
+    if (used) continue;
     const { body, loc } = classifyPy(block, null);
     failures.push({ file: loc ? loc.replace(/:\d+$/, "") : null, name: header, loc, body, exact: true });
   }
@@ -586,6 +592,8 @@ const SHORT_DIFF_LINES = 12;
 
 const PARSERS = [parseCargo, parseGo, parsePytest, parseJest, parseVitest, parseMocha, parsePlaywright];
 
+const FOREIGN_FAILURE_RE = /^\S.*\berror TS\d+: |^(?:ℹ|#) fail [1-9]|^✖ \d+ problems? \(/;
+
 function diffIsRedundant(diff: Entry[], messages: string): boolean {
   if (diff.length === 0) return false;
   return diff.every((e) => {
@@ -596,9 +604,22 @@ function diffIsRedundant(diff: Entry[], messages: string): boolean {
   });
 }
 
+function restatedValues(messages: Entry[]): Set<Entry> {
+  const expected = messages.find((e) => e.text.startsWith("Expected: "));
+  const received = messages.find((e) => e.text.startsWith("Received: "));
+  if (!expected || !received) return new Set();
+  const value = (e: Entry) => e.text.slice(10).trim().replace(/^"([^"'\\]*)"$/, "'$1'");
+  const restated = messages.some((e) => {
+    const text = e.text.replace(/ \/\/ Object\.is equality$/, "");
+    return ` ${text}`.includes(` expected ${value(received)} to `) && text.endsWith(` ${value(expected)}`);
+  });
+  return new Set(restated ? [expected, received] : []);
+}
+
 function renderBody(f: Failure, full: boolean, level: Level): string[] {
   const lv = LIMITS[level];
-  const messages = f.body.filter((e) => e.kind === "msg");
+  const restated = restatedValues(f.body.filter((e) => e.kind === "msg"));
+  const messages = f.body.filter((e) => e.kind === "msg" && !restated.has(e));
   if (!full) return [...f.body.filter((e) => e.kind === "source"), ...messages.slice(0, 1)].map((e) => `  ${e.text}`);
   const diff = f.body.filter((e) => e.kind === "diff");
   const dropDiff = lv.trimDiff && diffIsRedundant(diff, messages.map((e) => e.text).join("\n"));
@@ -607,22 +628,29 @@ function renderBody(f: Failure, full: boolean, level: Level): string[] {
   const cap: Record<Kind, number> = { msg: lv.msg, legend: Infinity, diff: lv.diff, frame: f.exact ? Infinity : lv.frames, code: 0, source: Infinity, out: lv.out };
   const changedOnly = lv.changedOnly && diff.length > SHORT_DIFF_LINES;
   const out: string[] = [];
+  const hiddenAt: { at: number; text: string }[] = [];
   for (const e of f.body) {
+    if (restated.has(e)) continue;
     if ((e.kind === "diff" || e.kind === "legend") && dropDiff) continue;
     if (e.kind === "diff" && changedOnly && !/^[-+]/.test(e.text.trim())) {
       skipped.diff += 1;
+      hiddenAt.push({ at: out.length, text: `  ${e.text}` });
       continue;
     }
     const kind = e.kind === "legend" ? "diff" : e.kind;
     if (used[kind] >= cap[kind] && e.kind !== "legend") {
       skipped[kind] += 1;
+      if (kind === "msg" || kind === "diff") hiddenAt.push({ at: out.length, text: `  ${e.text}` });
       continue;
     }
     if (e.kind !== "legend") used[kind] += 1;
     out.push(e.kind === "frame" ? `  at ${e.text}` : `  ${e.text}`);
   }
   const hidden = skipped.msg + skipped.diff + (level === "normal" ? skipped.frame + skipped.out : 0);
-  if (hidden > 0) out.push(`  ${omissionMarker(hidden)}`);
+  const marker = `  ${omissionMarker(hidden)}`;
+  const only = hiddenAt[0];
+  if (hidden === 1 && only && only.text.length <= marker.length) out.splice(only.at, 0, only.text);
+  else if (hidden > 0) out.push(marker);
   return out;
 }
 
@@ -691,11 +719,9 @@ export function summarizeTestFailures(output: string, verbosity: Level = "normal
       const line = l.endsWith("\r") ? l.slice(0, -1) : l;
       return line.includes("\r") ? line.slice(line.lastIndexOf("\r") + 1) : line;
     });
-  for (const parse of PARSERS) {
-    const parsed = parse(lines);
-    if (!parsed || parsed.failures.length === 0) continue;
-    if (parsed.counted === 0 || (parsed.reported !== null && parsed.counted < parsed.reported)) return null;
-    return render(parsed, verbosity);
-  }
-  return null;
+  const reports = PARSERS.map((parse) => parse(lines)).filter((parsed) => parsed !== null && parsed.failures.length > 0);
+  const parsed = reports[0];
+  if (!parsed || reports.length > 1 || lines.some((l) => FOREIGN_FAILURE_RE.test(l))) return null;
+  if (parsed.counted === 0 || (parsed.reported !== null && parsed.counted < parsed.reported)) return null;
+  return render(parsed, verbosity);
 }

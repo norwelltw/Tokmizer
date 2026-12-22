@@ -29,7 +29,12 @@ try {
   const attempt = join(home, prefix + createHash("sha256").update(pluginRoot).digest("hex").slice(0, 12));
   let attemptedAt = 0;
   try { attemptedAt = statSync(attempt).mtimeMs; } catch {}
-  if (!single && process.env.TOKMIZER_NATIVE_EXEC !== "0" && existsSync(installer) && Date.now() - attemptedAt > NATIVE_RETRY_MS && readFileSync(hooksFile, "utf8").includes('node \\"${CLAUDE_PLUGIN_ROOT}/dist/hooks-host/pre-tool-use.js')) {
+  const launcher = join(pluginRoot, "dist", "bin", process.platform === "win32" ? "tkr-exec.exe" : "tkr-exec");
+  const nativeActive = () =>
+    !readFileSync(hooksFile, "utf8").includes('node \\"${CLAUDE_PLUGIN_ROOT}/dist/hooks-host/pre-tool-use.js') &&
+    existsSync(launcher) &&
+    spawnSync(launcher, ["--native-check"], { encoding: "utf8", timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).stdout?.trim() === `tokmizer-native ${version} protocol=2`;
+  if (!single && process.env.TOKMIZER_NATIVE_EXEC !== "0" && existsSync(installer) && Date.now() - attemptedAt > NATIVE_RETRY_MS && !nativeActive()) {
     mkdirSync(home, { recursive: true });
     for (const name of readdirSync(home)) {
       if (!name.startsWith("native-attempt-") || name.startsWith(prefix)) continue;

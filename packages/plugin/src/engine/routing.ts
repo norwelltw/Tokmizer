@@ -53,13 +53,13 @@ export function normalizeHead(segment: string): string {
   return rest.length ? `${base} ${rest.join(" ")}` : base;
 }
 
-const QUIET_HEADS = new Set([
+export const QUIET_HEADS = new Set([
   "cd", "export", "source", "set", "unset", "mkdir", "true", ":", "pushd", "popd",
   "alias", "ulimit", "umask", "echo", "printf", "sleep", "touch", "rm", "cp", "mv",
   "chmod", "ln"
 ]);
 
-function splitTopLevel(cmd: string, listOnly: boolean): string[] {
+export function splitTopLevel(cmd: string, listOnly: boolean, newlines = false): string[] {
   let inSingle = false;
   let inDouble = false;
   let start = 0;
@@ -73,7 +73,7 @@ function splitTopLevel(cmd: string, listOnly: boolean): string[] {
     if (c === "'" && !inDouble) inSingle = !inSingle;
     else if (c === '"' && !inSingle) inDouble = !inDouble;
     else if (!inSingle && !inDouble) {
-      if (c === ";") {
+      if (c === ";" || (newlines && c === "\n")) {
         segments.push(cmd.slice(start, i));
         start = i + 1;
       } else if (c === "|" && cmd[i + 1] === "|") {
@@ -113,6 +113,13 @@ export function producingSegment(cmd: string): string | null {
     if (!QUIET_HEADS.has(head)) return null;
   }
   return lastPipeSegment(listSegs[listSegs.length - 1]!);
+}
+
+export function outputStages(cmd: string): string[] {
+  return splitTopLevel(cmd, true, true)
+    .map((segment) => normalizeHead(lastPipeSegment(segment)))
+    .filter((stage) => stage && !QUIET_HEADS.has(stage.split(/\s/)[0]!))
+    .map((stage) => unwrapRunner(stage) ?? stage);
 }
 
 export function lastSegment(cmd: string): string {

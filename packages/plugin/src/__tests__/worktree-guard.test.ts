@@ -26,6 +26,9 @@ describe("Claude Code worktree isolation", () => {
     writeFileSync(join(root, "wt", ".git"), "gitdir: /elsewhere/.git/worktrees/wt\n");
     expect(decide("git status", wt)).toBeNull();
     expect(decide("grep -n git README.md", wt)).toBeNull();
+    expect(decide("bash -c 'ls;git status'", wt)).toBeNull();
+    expect(decide("wc -l $(git ls-files)", wt)).toBeNull();
+    expect(decide("wc -l `git ls-files`", wt)).toBeNull();
     expect(decide("git log -n 3 && ls -la", wt)).toBe("git log -n 3 && tkr-exec ls -la");
     expect(decide("ls -la", wt)).toBe("tkr-exec ls -la");
   });

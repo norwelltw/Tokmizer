@@ -141,6 +141,42 @@ describe.skipIf(process.platform === "win32")("persistent hook processing", () =
     }
   });
 
+  it("resolves the calling session's CLAUDE_CONFIG_DIR like Claude Code does", async () => {
+    vi.stubEnv("HOME", home);
+    const project = join(home, "project");
+    const deny = JSON.stringify({ permissions: { deny: ["Bash(cat:*)"] } });
+    for (const dir of [join(home, "alt"), join(project, "conf")]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "settings.json"), deny);
+    }
+    for (const claudeConfigDir of ["~/alt", "conf"]) {
+      const socket = await client();
+      const response = receive(socket);
+      socket.write(request(bypassPayload, "claude-code", { path: process.env.PATH, claudeProjectDir: project, claudeConfigDir }));
+      expect(JSON.parse((await response).toString()).output, claudeConfigDir).toBe("");
+    }
+  });
+
+  it("reads the Codex rules of the calling session's CODEX_HOME", async () => {
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("CODEX_HOME", "");
+    const codexHome = join(home, "codex-profile");
+    mkdirSync(join(codexHome, "rules"), { recursive: true });
+    writeFileSync(join(codexHome, "rules", "default.rules"), 'prefix_rule(pattern = ["cat"], decision = "forbidden")\n');
+    const payload = { tool_name: "Bash", tool_input: { command: "cat file" }, session_id: "s", turn_id: "t1" };
+    for (const [extra, silent] of [[{}, false], [{ codexHome }, true]] as const) {
+      const socket = await client();
+      const response = receive(socket);
+      socket.write(request(payload, "codex", { path: process.env.PATH, ...extra }));
+      expect(JSON.parse((await response).toString()).output === "").toBe(silent);
+    }
+    vi.stubEnv("CODEX_HOME", codexHome);
+    const socket = await client();
+    const response = receive(socket);
+    socket.write(request(payload, "codex", { path: process.env.PATH }));
+    expect(JSON.parse((await response).toString()).output).not.toBe("");
+  });
+
   it.each([
     ["a Codex payload sent as Claude Code", { turn_id: "t1", model: "gpt-5.5", tool_use_id: "call_1" }, "codex"],
     ["a Claude Code payload sent as Codex", { prompt_id: "p1", tool_use_id: "toolu_01", permission_mode: "bypassPermissions" }, "claude-code"]

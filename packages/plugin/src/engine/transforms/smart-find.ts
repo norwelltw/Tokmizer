@@ -14,7 +14,7 @@ function commonDir(dirs: string[]): string {
   return prefix.join("/");
 }
 
-function sharedExtension(names: string[]): string {
+export function sharedExtension(names: string[]): string {
   if (names.length < 2 || names.some((n) => n.startsWith('"'))) return "";
   let suffix = names[0]!;
   for (const n of names.slice(1)) {

@@ -16,6 +16,7 @@ on_empty = "unzip: ok"
 description = "Cap awk output"
 match_command = "^awk(\\s|$)|^gawk(\\s|$)"
 priority = 45
+preserve_exact = true
 max_lines = 200
 
 [filters.sed]
@@ -28,12 +29,14 @@ max_lines = 200
 description = "Cap sort output"
 match_command = "^sort(\\s|$)"
 priority = 45
+preserve_exact = true
 max_lines = 200
 
 [filters.uniq]
 description = "Cap uniq output"
 match_command = "^uniq(\\s|$)"
 priority = 45
+preserve_exact = true
 max_lines = 200
 
 [filters.wc]
@@ -79,12 +82,14 @@ max_lines = 500
 description = "Cap tr output"
 match_command = "^tr(\\s|$)"
 priority = 45
+preserve_exact = true
 max_lines = 200
 
 [filters.cut]
 description = "Cap cut output"
 match_command = "^cut(\\s|$)"
 priority = 45
+preserve_exact = true
 max_lines = 200
 
 [filters.file]

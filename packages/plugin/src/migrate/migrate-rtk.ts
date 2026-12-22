@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { copyFile, mkdir, rename, rm, writeFile, chmod } from "node:fs/promises";
+import { copyFile, mkdir, rename, rm, stat, writeFile, chmod } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tokmizerHome, restoreConfigFile } from "../paths";
+import { resolveConfigPath } from "../hook-config";
 import { userFiltersDir, userFiltersTrustFile, trustUserFilters, __resetUserFilters } from "../engine/user-filters";
 import { loadSettingsCache } from "../settings-cache";
 import { patchSettings } from "../settings-client";
@@ -35,6 +36,20 @@ export function migrationsDir(): string {
 
 function hash(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
+}
+
+async function replaceFile(path: string, content: string | Buffer, fallbackMode?: number, mode?: number): Promise<void> {
+  const target = resolveConfigPath(path);
+  const kept = mode ?? (existsSync(target) ? (await stat(target)).mode & 0o777 : fallbackMode);
+  const tmp = `${target}.tmp-${process.pid}`;
+  try {
+    await writeFile(tmp, content, kept === undefined ? {} : { mode: kept });
+    if (kept !== undefined) await chmod(tmp, kept);
+    await rename(tmp, target);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 function fileHash(path: string): string | null {
@@ -268,11 +283,9 @@ class Recorder {
   async write(path: string, content: string, mode?: number): Promise<void> {
     const record = await this.snapshot(path);
     await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp-${process.pid}`;
-    await writeFile(tmp, content);
-    if (mode !== undefined) await chmod(tmp, mode);
-    await rename(tmp, path);
+    await replaceFile(path, content, undefined, mode);
     record.after = fileHash(path);
+    await this.save();
   }
 
   async remove(path: string): Promise<void> {
@@ -299,9 +312,13 @@ export async function applyPlan(plan: MigrationPlan): Promise<string[]> {
   const rec = new Recorder(join(migrationsDir(), stamp));
   const done: string[] = [];
   for (const step of work.steps) {
-    if (step.content === null) await rec.remove(step.path);
-    else await rec.write(step.path, step.content, step.mode);
-    done.push(step.done);
+    try {
+      if (step.content === null) await rec.remove(step.path);
+      else await rec.write(step.path, step.content, step.mode);
+      done.push(step.done);
+    } catch (err) {
+      done.push(`Not changed: ${step.path} (${(err as Error).message})`);
+    }
   }
   if (work.trust.length > 0) {
     await rec.snapshot(userFiltersTrustFile());
@@ -344,19 +361,26 @@ function openManifests(): Array<{ dir: string; manifest: Manifest }> {
 
 async function undoOne(entry: { dir: string; manifest: Manifest }, lines: string[]): Promise<boolean> {
   let ok = true;
+  let failed = false;
   for (const record of [...entry.manifest.files].reverse()) {
+    if (fileHash(record.path) === (record.backup ? fileHash(record.backup) : null)) continue;
     if (fileHash(record.path) !== record.after) {
       lines.push(`Kept ${record.path}: it changed after the migration.${record.backup ? ` Its previous version is in ${record.backup}` : ""}`);
       ok = false;
       continue;
     }
-    if (record.backup) {
-      await mkdir(dirname(record.path), { recursive: true });
-      await copyFile(record.backup, record.path);
-      lines.push(`Restored ${record.path}`);
-    } else {
-      await rm(record.path, { force: true });
-      lines.push(`Removed ${record.path}`);
+    try {
+      if (record.backup) {
+        await mkdir(dirname(record.path), { recursive: true });
+        await replaceFile(record.path, readFileSync(record.backup), (await stat(record.backup)).mode & 0o777);
+        lines.push(`Restored ${record.path}`);
+      } else {
+        await rm(record.path, { force: true });
+        lines.push(`Removed ${record.path}`);
+      }
+    } catch (err) {
+      lines.push(`Could not restore ${record.path} (${(err as Error).message}). Its previous version is in ${record.backup ?? "no backup"}`);
+      failed = true;
     }
   }
   if (entry.manifest.telemetryWas !== undefined) {
@@ -367,6 +391,10 @@ async function undoOne(entry: { dir: string; manifest: Manifest }, lines: string
       lines.push(`Telemetry: could not restore it (${(err as Error).message})`);
       ok = false;
     }
+  }
+  if (failed) {
+    lines.push("Not finished: fix the files above, then run tkr migrate rtk --undo again.");
+    return false;
   }
   entry.manifest.undoneAt = new Date().toISOString();
   await writeFile(join(entry.dir, "manifest.json"), `${JSON.stringify(entry.manifest, null, 2)}\n`, { mode: 0o600 });

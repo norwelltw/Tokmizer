@@ -10,7 +10,7 @@ Free · no account · Claude Code, Codex, Cursor, Gemini CLI, Copilot and 16 mor
 [![licence](https://img.shields.io/badge/licence-Apache--2.0%20%2B%20BUSL--1.1-blue)](https://github.com/norwelltw/Tokmizer/blob/main/packages/plugin/LICENSES.md)
 [![node](https://img.shields.io/badge/node-%E2%89%A5%2024.22.1-339933)](https://nodejs.org)
 
-[Website](https://tokmizer.com) · [Docs](https://tokmizer.com/en/docs) · [Benchmark vs rtk](https://tokmizer.com/en/compare/rtk) · [CI](https://tokmizer.com/en/ci)
+[Website](https://tokmizer.com) · [Docs](https://tokmizer.com/docs) · [Benchmark vs rtk](https://tokmizer.com/compare/rtk) · [CI](https://tokmizer.com/ci)
 
 </div>
 
@@ -55,7 +55,7 @@ Every assertion, location and value is still there.
 - Claude Code's own `Read`, `Grep` and `Glob` tools are shortened too: large file reads −62% to −91%, `grep` −27% to −94%, `glob` −70%. Smaller code files stay whole.
 - The hook that runs before each command takes about 3 ms with the native launcher, against 11 to 17 ms for rtk (measured 2026-10-16).
 
-These figures count command output, not your bill, task success or speed. Small outputs gain less: 51% on the outputs under 30,000 characters. Method, every case and the raw JSON: [tokmizer.com/en/compare/rtk](https://tokmizer.com/en/compare/rtk). A public benchmark you can replay yourself: [BENCHMARK.md](https://github.com/norwelltw/Tokmizer/blob/main/BENCHMARK.md).
+These figures count command output, not your bill, task success or speed. Small outputs gain less: 51% on the outputs under 30,000 characters. Method, every case and the raw JSON: [tokmizer.com/compare/rtk](https://tokmizer.com/compare/rtk). A public benchmark you can replay yourself: [BENCHMARK.md](https://github.com/norwelltw/Tokmizer/blob/main/BENCHMARK.md).
 
 ## Install
 
@@ -229,7 +229,7 @@ Also in the terminal: `tkr usage`, `tkr restore`, `tkr doctor [--fix]`, `tkr dis
 | --- | --- |
 | `light` | gentle shortening; file reads up to 16 KB stay whole. Pick it when you need implementation details. |
 | `balanced` | the default: compact output, code bodies can be folded in large reads |
-| `max` | the strongest standard level; repeated log lines become one line with a count |
+| `max` | the strongest standard level; long runs of the same log line become one line with a count |
 
 All three keep failures, distinct diagnostics and exit codes. Short or exact output is often identical across levels. `normal`, `compact` and `minimal` work as aliases.
 
@@ -372,7 +372,7 @@ tkr network off     # stop every connection; compression keeps working with the 
 | `tkr unlink` | Install ID, fingerprint | remove this device from your account |
 | Self-update | `npm i -g @tokmizer/plugin@<version>` or `brew upgrade tokmizer` | keep the CLI current; `tkr auto-update off` stops it |
 
-The install ID is drawn at random on first run and says nothing about your machine. Like any web server, `tokmizer.com` sees your IP address and keeps it in its security log. Usage stats are on by default; Tokmizer says so once before anything is sent, and turning them off survives updates. Detailed rows are kept 90 days, then only a running total. The server also keeps daily totals with no identifier: installs per day by plugin version and install channel, and commands, tokens and active installs per day. They cannot be linked to you and stay when you turn stats off or delete your account; your own data is still deleted. With the network off, Tokmizer uses the last downloaded rules for up to 7 days, then the rules built into the CLI. `tkr network off` does not cover Claude Code's own marketplace auto-update. Full policy: [tokmizer.com/en/privacy](https://tokmizer.com/en/privacy).
+The install ID is drawn at random on first run and says nothing about your machine. Like any web server, `tokmizer.com` sees your IP address and keeps it in its security log. Usage stats are on by default; Tokmizer says so once before anything is sent, and turning them off survives updates. Detailed rows are kept 90 days, then only a running total. The server also keeps daily totals with no identifier: installs per day by plugin version and install channel, and commands, tokens and active installs per day. They cannot be linked to you and stay when you turn stats off or delete your account; your own data is still deleted. With the network off, Tokmizer uses the last downloaded rules for up to 7 days, then the rules built into the CLI. `tkr network off` does not cover Claude Code's own marketplace auto-update. Full policy: [tokmizer.com/privacy](https://tokmizer.com/privacy).
 
 </details>
 

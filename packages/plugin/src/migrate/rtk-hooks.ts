@@ -130,7 +130,9 @@ function vibeEdit(file: string): HookEdit | null {
   if (start >= 0) sections.push({ start, end: lines.length });
   const target = sections.find((s) => /^\s*\[\[hooks\]\]/.test(lines[s.start]!) && lines.slice(s.start, s.end).some((l) => /^\s*name\s*=\s*"rtk-rewrite"/.test(l)));
   if (!target) return null;
-  const next = [...lines.slice(0, target.start), ...lines.slice(target.end)].join("\n");
+  let end = target.end;
+  for (let i = end - 1; /^\s*(?:#|$)/.test(lines[i]!); i--) if (lines[i]!.trim()) end = i;
+  const next = [...lines.slice(0, target.start), ...lines.slice(end)].join("\n");
   return { file, action: "write", content: next, what: "rtk [[hooks]] block" };
 }
 
