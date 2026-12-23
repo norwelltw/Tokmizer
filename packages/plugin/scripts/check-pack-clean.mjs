@@ -34,6 +34,8 @@ const forbidden = files.filter(
     p.startsWith("src/") ||
     p.startsWith("filters/") ||
     p.includes("__tests__") ||
+    /(^|\/)(context|replay)-bench\.mjs$/.test(p) ||
+    /\.(db|sqlite|jsonl)$/.test(p) ||
     p.startsWith("commands/") ||
     p === "command-templates/power.md"
 );
@@ -58,4 +60,4 @@ if (!files.some((p) => p.startsWith("dist/"))) {
   process.exit(1);
 }
 
-console.log(`pack clean: ${files.length} files, no .toml/.map/src/filters/__tests__/power.md`);
+console.log(`pack clean: ${files.length} files, no .toml/.map/src/filters/__tests__/bench/corpus/power.md`);

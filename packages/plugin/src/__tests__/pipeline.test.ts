@@ -4,6 +4,7 @@ import "../engine/transforms/smart-ls";
 import "../engine/transforms/smart-read";
 import { FilterDef } from "../engine/schema";
 import "../engine/transforms/smart-find";
+import { processOutput, type ProcessOpts } from "../engine";
 
 const base = (over: Partial<{
   slug: string;
@@ -206,5 +207,47 @@ describe("smart-read fold padding", () => {
     const out = applyFilter(input, base({ slug: "read-tool", max_lines: 10 } as never)).split("\n");
     expect(out.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => `l${i + 1}`));
     expect(out[10]).toBe("… (10 more lines omitted)");
+  });
+});
+
+describe("max_lines keeps a cut that would remove under 1 200 characters", () => {
+  const rows = (n: number, width: number) => Array.from({ length: n }, (_, i) => `${String(i).padStart(4, "0")}${"x".repeat(width - 4)}`).join("\n");
+
+  for (const [name, over] of [["head and tail", {}], ["keep_failures", { keep_failures: true }], ["read numbering", { slug: "read-tool" }]] as const) {
+    it(`delivers the whole output, with nothing to restore (${name})`, () => {
+      const def = FilterDef.parse({ slug: "x", match_command: "^x", strip_lines_matching: [], priority: 50, max_lines: 20, ...over });
+      const small = rows(30, 100);
+      expect(applyFilterWithTail(small, def, { minCutChars: 1200 })).toEqual({ text: small, droppedTail: null });
+      const large = applyFilterWithTail(rows(40, 100), def, { minCutChars: 1200 });
+      expect(large.text).toContain("more lines omitted");
+      expect(large.droppedTail).not.toBeNull();
+    });
+  }
+});
+
+describe("short shell reads are delivered whole, even in minimal", () => {
+  const source = Array.from({ length: 12 }, (_, i) => `export function helper${i}(value: number) {\n  const doubled = value * ${i};\n  const shifted = doubled + ${i};\n  return shifted;\n}`).join("\n");
+  const run = (cmd: string, over: ProcessOpts = {}, text = source) => processOutput(cmd, text, null, { verbosity: "minimal", exitCode: 0, ...over });
+
+  it("keeps every byte of a pure read under 4 KB", async () => {
+    for (const cmd of ["cat src/a.ts", "cat src/a.ts src/b.ts", "cd /repo && sed -n 1,80p src/a.ts", "bash-tool: cat src/a.ts"]) {
+      expect((await run(cmd)).output).toBe(source);
+    }
+  });
+
+  it("still shortens larger reads and reads piped to another program", async () => {
+    const large = `${source}\n${source.replaceAll("helper", "other")}\n${source.replaceAll("helper", "third")}\n${source.replaceAll("helper", "fourth")}`;
+    expect((await run("cat src/a.ts src/b.ts", {}, large)).output).not.toBe(large);
+    expect((await run("cat src/a.ts | grep -v zzz")).output).not.toBe(source);
+  });
+});
+
+describe("processOutput does not cut for under 1 200 characters", () => {
+  const def = FilterDef.parse({ slug: "x", match_command: "^x", strip_lines_matching: [], priority: 50, max_lines: 20 });
+  const run = (rows: number) => processOutput("x", Array.from({ length: rows }, (_, i) => `row ${i} ${"y".repeat(90)}`).join("\n"), null, { resolver: async () => ({ ...def, source: "test" }) as never, exitCode: 0 });
+
+  it("keeps small cuts whole and still makes large ones", async () => {
+    expect((await run(30)).output).not.toContain("more lines omitted");
+    expect((await run(60)).output).toContain("more lines omitted");
   });
 });

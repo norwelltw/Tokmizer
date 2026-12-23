@@ -12,11 +12,12 @@ const CLAUDE_HOOKS: ClaudeHookSpec[] = [
   { event: "SessionStart", matcher: "", words: "hook reducer-session-start", exec: false, timeout: 5 },
   { event: "SessionStart", matcher: "", words: "hook session-recap", exec: false, timeout: 5 },
   { event: "UserPromptSubmit", matcher: "", words: "hook reducer-prompt-submit", exec: false, timeout: 5 },
-  { event: "Stop", matcher: "", words: "hook reducer-stop", exec: false, timeout: 5 },
   { event: "UserPromptExpansion", matcher: "", words: "hook command-expansion", exec: false, timeout: 10 },
   { event: "PreToolUse", matcher: "Bash|Read", words: "--pre-tool-use", exec: true, timeout: 5 },
   { event: "PostToolUse", matcher: "Read|Grep|Glob|Bash", words: "--post-tool-use", exec: true, timeout: 10 }
 ];
+
+const RETIRED_HOOKS: ClaudeHookSpec[] = [{ event: "Stop", matcher: "", words: "hook reducer-stop", exec: false, timeout: 5 }];
 
 const PLUGIN_ID = "tokmizer@tokmizer";
 
@@ -76,6 +77,28 @@ export function claudeHooksPresent(parsed: JsonObject): boolean {
   return CLAUDE_HOOKS.every((spec) => groupsOf(parsed, spec.event).some((group) => hooksOf(group).some((hook) => isOurs(hook, spec))));
 }
 
+function dropHooks(parsed: JsonObject, specs: ClaudeHookSpec[]): boolean {
+  if (!isJsonObject(parsed.hooks)) return false;
+  const hooks = parsed.hooks;
+  let removed = false;
+  for (const event of new Set(specs.map((spec) => spec.event))) {
+    const ours = specs.filter((spec) => spec.event === event);
+    const groups = groupsOf(parsed, event);
+    const kept = groups
+      .map((group) => {
+        const before = hooksOf(group);
+        const after = before.filter((hook) => !ours.some((spec) => isOurs(hook, spec)));
+        if (after.length === before.length) return group;
+        removed = true;
+        return { ...group, hooks: after };
+      })
+      .filter((group) => hooksOf(group).length > 0);
+    if (kept.length) hooks[event] = kept;
+    else if (groups.length) delete hooks[event];
+  }
+  return removed;
+}
+
 export type ClaudeSetup = HookInstall | "plugin";
 
 export async function ensureClaudeHooks(executables: ClaudeExecutables, platform: NodeJS.Platform = process.platform): Promise<ClaudeSetup> {
@@ -85,7 +108,7 @@ export async function ensureClaudeHooks(executables: ClaudeExecutables, platform
   if (claudePluginEnabled(parsed)) return "plugin";
   const hooks = isJsonObject(parsed.hooks) ? parsed.hooks : {};
   parsed.hooks = hooks;
-  let changed = false;
+  let changed = dropHooks(parsed, RETIRED_HOOKS);
   let added = false;
   for (const spec of CLAUDE_HOOKS) {
     const command = commandFor(spec, executables, platform);
@@ -130,23 +153,6 @@ export async function removeClaudeHooks(): Promise<HookRemoval> {
   if (!existsSync(file)) return "absent";
   const parsed = await readJsonConfig(file);
   if (!parsed) return "error";
-  if (!isJsonObject(parsed.hooks)) return "absent";
-  const hooks = parsed.hooks;
-  let removed = false;
-  for (const event of new Set(CLAUDE_HOOKS.map((spec) => spec.event))) {
-    const specs = CLAUDE_HOOKS.filter((spec) => spec.event === event);
-    const groups = groupsOf(parsed, event);
-    const kept = groups
-      .map((group) => {
-        const before = hooksOf(group);
-        const after = before.filter((hook) => !specs.some((spec) => isOurs(hook, spec)));
-        if (after.length !== before.length) removed = true;
-        return { ...group, hooks: after };
-      })
-      .filter((group) => (group.hooks as unknown[]).length > 0);
-    if (kept.length) hooks[event] = kept;
-    else if (groups.length) delete hooks[event];
-  }
-  if (!removed) return "absent";
+  if (!dropHooks(parsed, [...CLAUDE_HOOKS, ...RETIRED_HOOKS])) return "absent";
   return (await writeJsonConfig(file, parsed)) ? "removed" : "error";
 }

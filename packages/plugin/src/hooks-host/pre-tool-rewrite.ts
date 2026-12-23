@@ -530,10 +530,21 @@ const BUILD_TEST_TASKS: Record<string, ReadonlySet<string>> = {
   dotnet: new Set(["test", "build"])
 };
 const BUILD_TEST_HEADS = new Set(["pytest", "tsc", "vitest", "jest", "eslint", "mypy"]);
+const SED_PRINT_RE = /^sed[ \t]+-n[ \t]+(['"]?)\d+(?:,\d+)?p\1(?:[ \t]+[\p{L}\p{N}_./@%+,:~][\p{L}\p{N}_./@%+,:~-]*)*$/u;
+const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kts?|scala|swift|[ch]|cc|cpp|cxx|hh|hpp|mm?|cs|fs|php|pl|pm|lua|r|jl|dart|exs?|erl|hs|ml|cljc?|zig|nim|sol|elm|sh|bash|zsh|fish|ps1|bat|sql|vue|svelte|astro|css|scss|sass|less|html?|xml|svg|json[5c]?|ya?ml|toml|ini|cfg|conf|env|properties|gradle|proto|graphql|prisma|tf|tfvars|hcl|nix|cmake|mk|txt|diff|patch)$|(?:^|\/)(?:Makefile|Dockerfile|Containerfile|Jenkinsfile|Procfile|Gemfile|Rakefile|Vagrantfile|Justfile|go\.mod|\.env\.[\w-]+|\.[a-z]*rc|\.gitignore|\.dockerignore)$/i;
+const GENERATED_FILE_RE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml)$|\.min\.(?:js|css)$/i;
+const SHELL_WORD_RE = /(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\])+/g;
+
+function printsSourceFile(segment: string): boolean {
+  const words = (segment.match(SHELL_WORD_RE) ?? []).map((w) => w.replace(/\\(.)|['"]/g, "$1"));
+  const at = words.indexOf(commandWord(segment).replace(/['"\\]/g, ""));
+  return ["cat", "nl"].includes(basename(words[at] ?? "")) && words.slice(at + 1).some((w) => !w.startsWith("-") && SOURCE_FILE_RE.test(w) && !GENERATED_FILE_RE.test(w));
+}
 
 function readOnlyCommand(cmd: string, buildsAndTests: boolean, depth = 0): boolean {
   if (/\$|`|<\(|>\(|\\\r?\n|(?:^|[\s;&|()])#/.test(cmd)) return false;
   if (cmd.includes("{") && (cmd.includes("\\") || /\{.*(?:,|\.\.)/s.test(cmd.replace(/'[^']*'|"[^"]*"/g, "")))) return false;
+  if (/[()]/.test(cmd.replace(/\\.|"(?:\\.|[^"\\])*"|'[^']*'/gs, ""))) return false;
   if (/>/.test(cmd.replace(/2>&1|[12]?>\s*\/dev\/null/g, ""))) return false;
   for (const seg of splitTopLevel(cmd)) {
     if (seg.kind === "sep") continue;
@@ -551,12 +562,39 @@ function readOnlyCommand(cmd: string, buildsAndTests: boolean, depth = 0): boole
     const unsafe = UNSAFE_OPTIONS[head];
     if (unsafe && words.slice(1).some((w) => unsafe.test(w))) return false;
     if (head === "git" ? READONLY_GIT.has(words[1] ?? "") : READONLY_HEADS.has(head)) continue;
+    if (!buildsAndTests && SED_PRINT_RE.test(seg.text.trim())) continue;
     if (buildsAndTests && BUILD_TEST_HEADS.has(head)) continue;
     const tasks = buildsAndTests ? BUILD_TEST_TASKS[head] : undefined;
     if (tasks && (tasks.has(words[1] ?? "") || (words[1] === "run" && tasks.has(`run ${words[2] ?? ""}`)))) continue;
     return false;
   }
   return true;
+}
+
+const ZSH_GLOB_OPTION_RE = /(?<=[ \t])(--(include|exclude|exclude-dir|glob)=)([^\s;&|<>()'"{}$\\`~*?[]*[*?[][^\s;&|<>()'"{}$\\`~]*)(?![^\s;&|])/g;
+
+function quoteSegmentGlobs(segment: string): string {
+  const head = segment.trim().split(/\s+/)[0]!;
+  const mask = topLevelMask(segment);
+  if (!mask) return segment;
+  return segment.replace(ZSH_GLOB_OPTION_RE, (word: string, option: string, name: string, value: string, at: number) =>
+    mask[at - 1] && mask[at] && (name === "glob" ? head === "rg" : head === "grep") ? `${option}'${value}'` : word);
+}
+
+function inspectionOnly(cmd: string): boolean {
+  if (/(?:^|[\s;&|/])(?:sh|bash|zsh|dash|ksh|fish)\s+-/.test(cmd)) return false;
+  const literal = cmd.replace(/\\.|"(?:\\.|[^"\\])*"|'[^']*'/g, (part) => part.startsWith("'") ? part.replace(/[$`#>{}\\]/g, "_") : part);
+  return readOnlyCommand(splitTopLevel(literal).map((seg) => seg.kind === "sep" ? seg.text : seg.text.replace(/^(\s*)echo(?=\s|$)/, "$1pwd")).join(""), false);
+}
+
+export function quoteZshGlobs(cmd: string, cwd: string | undefined, dirs: ClaudeDirs, shell: string): string {
+  if (basename(shell) !== "zsh" || cmd.length > MAX_REWRITE_CHARS || cmd.search(ZSH_GLOB_OPTION_RE) === -1 || cmd.includes("<<") || !inspectionOnly(cmd)) return cmd;
+  const quoted = splitTopLevel(cmd).map((seg) => seg.kind === "sep" ? seg.text : quoteSegmentGlobs(seg.text)).join("");
+  if (quoted === cmd) return cmd;
+  const rules = hostRules("claude-code", cwd, dirs);
+  if (rules === "unreadable" || PROTECTED_PATH_RE.test(cmd.replace(/['"\\]/g, ""))) return cmd;
+  if ((rules.guards ?? []).some((matches) => matches(cmd) || matches(quoted))) return cmd;
+  return quoted;
 }
 
 export function buildPreToolUseOutput(
@@ -566,7 +604,8 @@ export function buildPreToolUseOutput(
   recordUsage: (sessionId: string, routed: boolean) => void = recordUsageSync,
   claudeDirs: ClaudeDirs = currentClaudeDirs(),
   pathEnv: string | undefined = process.env.PATH,
-  launchArgs: () => string | null = claudeLaunchArgs
+  launchArgs: () => string | null = claudeLaunchArgs,
+  shell: string = process.env.CLAUDE_CODE_SHELL || process.env.SHELL || ""
 ): string | null {
   if (!isRecord(payload) || payload.tool_name !== "Bash") return null;
   if (host === "claude-code" && claudeLaunchRestricted(launchArgs())) return null;
@@ -581,7 +620,9 @@ export function buildPreToolUseOutput(
   const permissionMode = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined;
   const restore = host === "claude-code" ? bundledRestore(cmd, cwd, pathEnv, undefined, claudeDirs) : null;
   if (restore) return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, command: restore } } });
-  const decision = rewriteShellDecision(cmd, { host, sessionId, cwd, claudeDirs, pathEnv, permissionMode }, exec, recordUsage);
+  const command = host === "claude-code" && exec ? quoteZshGlobs(cmd, cwd, claudeDirs, shell) : cmd;
+  const decision = rewriteShellDecision(command, { host, sessionId, cwd, claudeDirs, pathEnv, permissionMode }, exec, recordUsage)
+    ?? (command === cmd ? null : { command });
   if (!decision) return null;
   const updatedInput = { ...input, command: decision.command };
   return JSON.stringify({
@@ -682,7 +723,7 @@ function ancestors(cwd: string): string[] {
   }
 }
 
-function claudeManagedFiles(): string[] {
+export function claudeManagedFiles(): string[] {
   const dir =
     process.platform === "darwin" ? "/Library/Application Support/ClaudeCode"
     : process.platform === "win32" ? "C:\\Program Files\\ClaudeCode"
@@ -1438,10 +1479,11 @@ function headCheck(context: RewriteContext, dirs: ClaudeDirs): HeadCheck {
   let names: ShellNames | undefined;
   let linked: boolean | undefined;
   const refuses = (segment: string): boolean =>
-    context.host === "claude-code" && GIT_WORD_RE.test(segment) && (linked ??= inLinkedWorktree(context.cwd));
+    (context.host === "codex" && printsSourceFile(segment)) ||
+    (context.host === "claude-code" && GIT_WORD_RE.test(segment) && (linked ??= inLinkedWorktree(context.cwd)));
   const check = (head: string, segment?: string): boolean => {
-    if (context.host !== "claude-code") return resolvableHead(head, context.cwd, pathEnv);
     if (segment !== undefined && refuses(segment)) return false;
+    if (context.host !== "claude-code") return resolvableHead(head, context.cwd, pathEnv);
     names ??= claudeShellNames(dirs.configDir);
     if (!resolvableHead(head, context.cwd, pathEnv) && !names.paths.some((path) => resolvableHead(head, context.cwd, path))) return false;
     return head.includes("/") || !shadowedByShell(head, names);

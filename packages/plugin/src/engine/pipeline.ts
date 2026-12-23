@@ -84,6 +84,7 @@ export type PipelineOpts = {
   cmd?: string;
   /** Exit code of the command; on_empty success text is only used when it is 0 or unknown. */
   exitCode?: number | null | undefined;
+  minCutChars?: number;
 };
 
 const QUIET_ACTION_RE = new RegExp([
@@ -184,6 +185,7 @@ export function applyFilterWithTail(
     const effectiveCap = Math.min(def.max_lines, Math.max(CAP_FLOOR, Math.round(def.max_lines * mult)));
     const pad = keepNumbering ? foldPaddingMask(lines) : null;
     let foldedAway: string[] = [];
+    const uncut = lines;
     if (!pad && lines.length > effectiveCap && FOLD_SIMILAR_SLUGS.has(def.slug)) {
       // Repetitive lines first: a cut that only drops them keeps more of what differs.
       const folded = foldSimilarRuns(lines);
@@ -223,6 +225,10 @@ export function applyFilterWithTail(
         droppedTail = removed.length > 0 ? removed.join("\n") : null;
         lines = kept;
       }
+    }
+    if (opts.minCutChars && uncut.join("\n").length - lines.join("\n").length < opts.minCutChars) {
+      lines = uncut;
+      droppedTail = null;
     }
   }
 

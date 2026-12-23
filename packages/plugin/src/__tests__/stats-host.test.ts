@@ -15,7 +15,7 @@ describe("readGain prices savings by the host that produced them", () => {
     recordStat(400, 100, file, false, "claude-code");
     const agg = await readGain(file);
     expect(agg.savedByProvider.openai).toBe(75);
-    expect(agg.savedByProvider.anthropic).toBe(75);
+    expect(agg.savedByProvider.anthropic).toBe(143);
   });
 
   it("attributes host-less (historical) records to anthropic", async () => {

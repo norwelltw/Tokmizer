@@ -31,14 +31,27 @@ export async function loadSettingsCache(): Promise<SettingsT> {
   return stored ? Settings.parse({ ...DEFAULTS, ...stored }) : DEFAULTS;
 }
 
-export async function saveSettingsCache(s: SettingsT): Promise<void> {
+async function replaceFile(from: string, to: string, deadline: number): Promise<void> {
+  while (true) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY") || performance.now() >= deadline) throw error;
+      await delay(10);
+    }
+  }
+}
+
+export async function saveSettingsCache(s: SettingsT, deadline: number = performance.now() + 3000): Promise<void> {
   await mkdir(tokmizerHome(), { recursive: true, mode: 0o700 });
   const path = join(tokmizerHome(), FILE);
   const tmpPath = `${path}.tmp-${process.pid}-${process.hrtime.bigint()}`;
   await writeFile(tmpPath, JSON.stringify(s, null, 2), { mode: 0o600 });
   try {
     await chmod(tmpPath, 0o600);
-    await rename(tmpPath, path);
+    await replaceFile(tmpPath, path, deadline);
   } catch (err) {
     try {
       await rm(tmpPath, { force: true });
@@ -84,16 +97,7 @@ export async function updateSettingsCache(input: unknown): Promise<SettingsT> {
   const deadline = performance.now() + 3000;
   const publish = async (ticket: number) => {
     await writeFile(tmp, String(ticket), { mode: 0o600 });
-    while (true) {
-      try {
-        await rename(tmp, path);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY") || performance.now() >= deadline) throw error;
-        await delay(10);
-      }
-    }
+    await replaceFile(tmp, path, deadline);
   };
   try {
     await publish(0);
@@ -106,7 +110,7 @@ export async function updateSettingsCache(input: unknown): Promise<SettingsT> {
       if (!waiting) {
         const current = await loadSettingsCache();
         const settings = Settings.parse({ ...current, ...patch, filters: { ...current.filters, ...patch.filters } });
-        await saveSettingsCache(settings);
+        await saveSettingsCache(settings, deadline);
         return settings;
       }
       if (performance.now() >= deadline) throw new Error("Timed out waiting for local settings lock after 3 seconds; another process may still be updating settings");

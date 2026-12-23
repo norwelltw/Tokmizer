@@ -13,7 +13,7 @@ import { hostEnvVars } from "../host-detect";
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const publicPem = publicKey.export({ type: "spki", format: "pem" }).toString();
 const signingSecret = "modes-gating-test-fixture";
-const raw = Array.from({ length: 100 }, (_, index) => `entry ${index}: useful output details ${index * 123}`).join("\n");
+const raw = Array.from({ length: 200 }, (_, index) => `entry ${index}: useful output details ${index * 123}`).join("\n");
 const routes = ["wrapper", "shim", "codex", "native"] as const;
 type Route = typeof routes[number];
 let home: string;
@@ -147,10 +147,10 @@ describe.each(["normal", "compact", "minimal", "yolo"])("repeated native Bash ga
   });
 
   it.each([
-    { name: "excluded command and fallback", allowed: ["cat", "bash-tool"], disabled: ["cat", "bash-tool"], enabled: true, command: "cat report.txt" },
-    { name: "empty server allowlist with fallback excluded", allowed: [], disabled: ["cat", "bash-tool"], enabled: true, command: "cat report.txt" },
-    { name: "global disable", allowed: ["cat", "bash-tool"], disabled: [], enabled: false, command: "cat report.txt" },
-    { name: "uncovered command", allowed: ["cat"], disabled: [], enabled: true, command: "uncovered report.txt" }
+    { name: "excluded command and fallback", allowed: ["cat", "bash-tool"], disabled: ["cat", "bash-tool"], enabled: true, command: "cat report.log" },
+    { name: "empty server allowlist with fallback excluded", allowed: [], disabled: ["cat", "bash-tool"], enabled: true, command: "cat report.log" },
+    { name: "global disable", allowed: ["cat", "bash-tool"], disabled: [], enabled: false, command: "cat report.log" },
+    { name: "uncovered command", allowed: ["cat"], disabled: [], enabled: true, command: "uncovered report.log" }
   ])("leaves both outputs unchanged for $name", ({ allowed, disabled, enabled, command }) => {
     setAllowed(allowed);
     const settings = { outputVerbosity: mode === "yolo" ? "normal" : mode, enabled, filters: { disabled } };
@@ -163,10 +163,10 @@ describe.each(["normal", "compact", "minimal", "yolo"])("repeated native Bash ga
   it.each([{ allowed: ["cat", "bash-tool"] }, { allowed: [] }])("preserves authorized repeat notices and restoration policy with allowlist $allowed", ({ allowed }) => {
     setAllowed(allowed);
     const settings = { outputVerbosity: mode === "yolo" ? "normal" : mode };
-    const payload = { session_id: "authorized-repeat", tool_name: "Bash", tool_input: { command: "cat report.txt" }, tool_response: raw };
+    const payload = { session_id: "authorized-repeat", tool_name: "Bash", tool_input: { command: "cat report.log" }, tool_response: raw };
     expect(run("native", settings, mode === "yolo", payload)).not.toBe(raw);
     const repeated = run("native", settings, mode === "yolo", payload);
-    expect(repeated).toContain("same output as `cat report.txt`");
+    expect(repeated).toContain("same output as `cat report.log`");
     if (mode === "yolo") {
       expect(repeated).not.toContain("tkr restore");
       expect(existsSync(join(home, "content-cache"))).toBe(false);
@@ -180,7 +180,7 @@ describe.each(["normal", "compact", "minimal", "yolo"])("repeated native Bash ga
   it("honors exclusions enabled after an earlier authorized output", () => {
     setAllowed(["cat", "bash-tool"]);
     const settings = { outputVerbosity: mode === "yolo" ? "normal" : mode };
-    const payload = { session_id: "changed-exclusion", tool_name: "Bash", tool_input: { command: "cat report.txt" }, tool_response: raw };
+    const payload = { session_id: "changed-exclusion", tool_name: "Bash", tool_input: { command: "cat report.log" }, tool_response: raw };
     expect(run("native", settings, mode === "yolo", payload)).not.toBe(raw);
     expect(run("native", { ...settings, filters: { disabled: ["cat", "bash-tool"] } }, mode === "yolo", payload)).toBe(raw);
   });

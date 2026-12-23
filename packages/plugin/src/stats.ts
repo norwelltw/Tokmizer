@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { tokmizerHome } from "./paths";
 import { droppedEventsCount } from "./learn/spool";
 import { providerForHost, type Provider } from "./pricing";
+import { bytesPerToken, defaultRateBytes } from "./token-estimate";
 
 const STATS_FILE = "stats.jsonl";
 const LEDGER_FILE = "stats-ledger.json";
@@ -11,7 +12,7 @@ const ROTATE_BYTES = 2 * 1024 * 1024;
 const LOCK_STALE_MS = 30_000;
 export const OVERSIZED_SHELL_BYTES = 30_000;
 
-type StatRecord = { t: number; r: number; f: number; m: boolean; h?: string; k?: string; c?: string; p?: string; s?: string; o?: string };
+type StatRecord = { t: number; r: number; f: number; m: boolean; h?: string; k?: string; c?: string; p?: string; s?: string; o?: string; e?: number };
 
 export type StatOutcome = { s?: string; o?: "n" | "g" | "e" };
 
@@ -40,6 +41,7 @@ type Acc = {
   tr: number;
   tf: number;
   ox: number;
+  w: number;
   t0: number | null;
   t1: number | null;
   cmds: Record<string, CmdAcc>;
@@ -49,14 +51,14 @@ type Acc = {
 };
 
 function emptyAcc(): Acc {
-  return { n: 0, nc: 0, r: 0, f: 0, or: 0, of: 0, x: 0, sn: 0, sr: 0, sf: 0, mr: 0, mf: 0, rn: 0, rb: 0, tn: 0, tr: 0, tf: 0, ox: 0, t0: null, t1: null, cmds: {}, prov: {}, rl: {}, fb: {} };
+  return { n: 0, nc: 0, r: 0, f: 0, or: 0, of: 0, x: 0, sn: 0, sr: 0, sf: 0, mr: 0, mf: 0, rn: 0, rb: 0, tn: 0, tr: 0, tf: 0, ox: 0, w: 0, t0: null, t1: null, cmds: {}, prov: {}, rl: {}, fb: {} };
 }
 
 function parseRecord(line: string): StatRecord | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
   try {
-    const rec = JSON.parse(trimmed) as { t?: unknown; r?: unknown; f?: unknown; m?: unknown; h?: unknown; k?: unknown; c?: unknown; p?: unknown; s?: unknown; o?: unknown };
+    const rec = JSON.parse(trimmed) as { t?: unknown; r?: unknown; f?: unknown; m?: unknown; h?: unknown; k?: unknown; c?: unknown; p?: unknown; s?: unknown; o?: unknown; e?: unknown };
     if (typeof rec.t !== "number" || !Number.isFinite(rec.t) || rec.t < 0 || rec.t > 8640000000000 ||
         typeof rec.r !== "number" || !Number.isSafeInteger(rec.r) || rec.r < 0 ||
         typeof rec.f !== "number" || !Number.isSafeInteger(rec.f) || rec.f < 0 || rec.r + rec.f === 0) {
@@ -69,7 +71,8 @@ function parseRecord(line: string): StatRecord | null {
       ...(typeof rec.c === "string" && rec.c ? { c: rec.c } : {}),
       ...(typeof rec.p === "string" && rec.p ? { p: rec.p } : {}),
       ...(typeof rec.s === "string" && rec.s ? { s: rec.s } : {}),
-      ...(typeof rec.o === "string" && FALLBACK_CODES.has(rec.o) ? { o: rec.o } : {})
+      ...(typeof rec.o === "string" && FALLBACK_CODES.has(rec.o) ? { o: rec.o } : {}),
+      ...(typeof rec.e === "number" && rec.e > 0 ? { e: rec.e } : {})
     };
   } catch {
     return null;
@@ -124,18 +127,24 @@ function addAttribution(acc: Acc, rec: StatRecord): void {
   }
 }
 
-function addRecord(acc: Acc, rec: StatRecord): void {
-  if (rec.m) {
-    acc.mr += rec.r;
-    acc.mf += rec.f;
+function calibrated(rec: StatRecord): StatRecord {
+  return rec.e ? { ...rec, r: defaultRateBytes(rec.r, rec.e), f: defaultRateBytes(rec.f, rec.e) } : rec;
+}
+
+function addRecord(acc: Acc, source: StatRecord): void {
+  if (source.m) {
+    acc.mr += source.r;
+    acc.mf += source.f;
     return;
   }
-  acc.t0 = acc.t0 == null ? rec.t : Math.min(acc.t0, rec.t);
-  acc.t1 = acc.t1 == null ? rec.t : Math.max(acc.t1, rec.t);
-  if (rec.k === "sh" && rec.r > OVERSIZED_SHELL_BYTES) {
+  acc.t0 = acc.t0 == null ? source.t : Math.min(acc.t0, source.t);
+  acc.t1 = acc.t1 == null ? source.t : Math.max(acc.t1, source.t);
+  if (source.k === "sh" && source.r > OVERSIZED_SHELL_BYTES) {
     acc.ox += 1;
     return;
   }
+  if (source.e) acc.w += 1;
+  const rec = calibrated(source);
   addCommand(acc, rec);
   if (rec.k === "restore") {
     acc.rn += 1;
@@ -170,7 +179,7 @@ function addRecord(acc: Acc, rec: StatRecord): void {
 }
 
 function mergeAcc(into: Acc, from: Acc): void {
-  for (const key of ["n", "nc", "r", "f", "or", "of", "x", "sn", "sr", "sf", "mr", "mf", "rn", "rb", "tn", "tr", "tf", "ox"] as const) {
+  for (const key of ["n", "nc", "r", "f", "or", "of", "x", "sn", "sr", "sf", "mr", "mf", "rn", "rb", "tn", "tr", "tf", "ox", "w"] as const) {
     into[key] += from[key];
   }
   if (from.t0 != null) into.t0 = into.t0 == null ? from.t0 : Math.min(into.t0, from.t0);
@@ -357,6 +366,13 @@ async function loadDays(file: string, sinceTs: number, project?: string): Promis
   return days;
 }
 
+const CALIBRATED_METHOD = "bytes/2.1 (claude-code), bytes/4 (other)";
+
+function estimateNote(method: string | undefined): string {
+  const basis = method === CALIBRATED_METHOD ? "Claude Code: bytes ÷ 2.1; other agents and earlier records: bytes ÷ 4" : "bytes ÷ 4";
+  return `  Estimates from output size (${basis}), not provider-counted tokens.`;
+}
+
 export type GainAgg = {
   count: number;
   compressedCount: number;
@@ -392,7 +408,7 @@ export type GainAgg = {
   byRule?: RuleRow[];
   fallbacks?: FallbackRow[];
   window?: { firstAt: number | null; lastAt: number | null };
-  measurement?: { scope: "tool-output"; legacyScope: "reduced-outputs"; tokenMethod: "bytes/4"; tokenCounts: "estimated"; billing: "not-measured" };
+  measurement?: { scope: "tool-output"; legacyScope: "reduced-outputs"; tokenMethod: "bytes/4" | typeof CALIBRATED_METHOD; tokenCounts: "estimated"; billing: "not-measured" };
 };
 
 export type RuleRow = { rule: string; kind: "built-in" | "user" | "none" | "unattributed"; count: number; compressedCount: number; rawTokens: number; savedTokens: number; avgPct: number };
@@ -536,7 +552,9 @@ export function recordStat(
   const projectPart = projectDir && projectDir.length <= PROJECT_MAX_CHARS ? `,"p":${JSON.stringify(projectDir)}` : "";
   const sourcePart = outcome.s ? `,"s":${JSON.stringify(outcome.s.slice(0, 66))}` : "";
   const fallbackPart = outcome.o ? `,"o":${JSON.stringify(outcome.o)}` : "";
-  const line = `{"t":${Math.floor(Date.now() / 1000)},"r":${rawBytes},"f":${filteredBytes}${modeled ? ',"m":1' : ""}${hostPart}${kindPart}${cmdPart}${projectPart}${sourcePart}${fallbackPart}}\n`;
+  const rate = bytesPerToken(host);
+  const ratePart = rate ? `,"e":${rate}` : "";
+  const line = `{"t":${Math.floor(Date.now() / 1000)},"r":${rawBytes},"f":${filteredBytes}${modeled ? ',"m":1' : ""}${hostPart}${kindPart}${cmdPart}${projectPart}${sourcePart}${fallbackPart}${ratePart}}\n`;
   try {
     mkdirSync(tokmizerHome(), { recursive: true, mode: 0o700 });
     appendFileSync(file, line, { mode: 0o600 });
@@ -705,7 +723,7 @@ export async function readGain(file = statsPath(), sinceTs = 0, project?: string
     fallbacks: fallbackRows(acc),
     oversizedExcluded: acc.ox,
     window: { firstAt: acc.t0, lastAt: acc.t1 },
-    measurement: { scope: "tool-output", legacyScope: "reduced-outputs", tokenMethod: "bytes/4", tokenCounts: "estimated", billing: "not-measured" }
+    measurement: { scope: "tool-output", legacyScope: "reduced-outputs", tokenMethod: acc.w ? CALIBRATED_METHOD : "bytes/4", tokenCounts: "estimated", billing: "not-measured" }
   };
 }
 
@@ -774,7 +792,7 @@ export function renderGain(agg: GainAgg, opts: { color: boolean; pricePerMtok: n
     ...(agg.modeledSavedTokens > 0 ? [`${label("Reducer (est.)")}${formatTokens(agg.modeledSavedTokens)} tokens, not included`] : []),
     ...renderByCommand(agg.byCommand, opts.color),
     "",
-    "  Estimates from output size (bytes ÷ 4), not provider-counted tokens.",
+    estimateNote(agg.measurement?.tokenMethod),
     ...(agg.droppedEvents ? [`  ${formatCount(agg.droppedEvents)} usage event${agg.droppedEvents === 1 ? " was" : "s were"} not uploaded because the queue was full.`] : []),
     ...(terminal ? [`  ${formatCount(terminal)} terminal commands with no agent are not counted.`] : []),
     ...(agg.oversizedExcluded ? [`  ${formatCount(agg.oversizedExcluded)} Bash outputs over ${formatCount(OVERSIZED_SHELL_BYTES)} characters are not counted: Claude Code shows at most that much.`] : []),
@@ -951,13 +969,13 @@ export function renderDaily(rows: DayRow[], opts: { color: boolean }): string {
 }
 
 
-export type AgentDayRow = { day: string; count: number; rawTokens: number; filteredTokens: number; savedTokens: number; pct: number };
+export type AgentDayRow = { day: string; count: number; rawTokens: number; filteredTokens: number; savedTokens: number; pct: number; calibrated?: true };
 
 function agentDayRow(day: string, acc: Acc): AgentDayRow {
   const rawTokens = bytesToTokens(acc.or - acc.tr);
   const filteredTokens = bytesToTokens(acc.of - acc.tf);
   const savedTokens = rawTokens - filteredTokens;
-  return { day, count: acc.n - acc.tn, rawTokens, filteredTokens, savedTokens, pct: rawTokens ? Math.round((savedTokens / rawTokens) * 1000) / 10 : 0 };
+  return { day, count: acc.n - acc.tn, rawTokens, filteredTokens, savedTokens, pct: rawTokens ? Math.round((savedTokens / rawTokens) * 1000) / 10 : 0, ...(acc.w ? { calibrated: true as const } : {}) };
 }
 
 export async function readAgentDaily(file = statsPath(), sinceTs = 0, project?: string): Promise<AgentDayRow[]> {
@@ -1001,7 +1019,7 @@ export function renderGraph(rows: AgentDayRow[], opts: { color: boolean; sinceTs
   }
   const total = rows.reduce((a, r) => a + r.savedTokens, 0);
   const totalLine = `  ${"Total".padEnd(5)}  ${"".padEnd(width)} ${savedOrAdded(total).padStart(11)}`;
-  lines.push(rule, opts.color ? `${AMBER}${totalLine}${RESET}` : totalLine, "", "  Estimates from output size (bytes ÷ 4), not provider-counted tokens.", "");
+  lines.push(rule, opts.color ? `${AMBER}${totalLine}${RESET}` : totalLine, "", estimateNote(rows.some((r) => r.calibrated) ? CALIBRATED_METHOD : undefined), "");
   return lines.join("\n");
 }
 
@@ -1011,6 +1029,7 @@ export async function readHistory(file = statsPath(), sinceTs = 0, project?: str
   return (await readJournal(file, sinceTs, project))
     .filter((rec) => !rec.m && rec.h !== "shell")
     .slice(-limit)
+    .map(calibrated)
     .map((rec) => {
       const rawTokens = bytesToTokens(rec.r);
       const filteredTokens = bytesToTokens(rec.f);

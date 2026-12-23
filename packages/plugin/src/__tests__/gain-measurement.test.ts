@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { countedSaving, readDaily, readGain, recordStat, renderDaily, renderGain } from "../stats";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { countedSaving, readAgentDaily, readDaily, readGain, readHistory, recordStat, renderDaily, renderGain, renderGraph, rotateStats } from "../stats";
 
 let dir: string;
 let file: string;
@@ -253,5 +255,103 @@ describe("gain panel", () => {
     ]);
     const gain = await readGain(file);
     expect(gain.byCommand?.[0]).toMatchObject({ cmd: "cat", compressedCount: 1, count: 3, reducedPct: 90, avgPct: 30 });
+  });
+});
+
+describe("Claude Code estimator", () => {
+  const cut = () => recordStat(8400, 2100, file, false, "claude-code", "sh", "rg");
+
+  it("counts Claude Code cuts at 2.1 bytes per token and leaves other agents at 4", async () => {
+    cut();
+    recordStat(8000, 4000, file, false, "codex", "sh", "rg");
+    const gain = await readGain(file);
+    expect(gain.observed).toMatchObject({ rawTokens: 6000, filteredTokens: 2000, savedTokens: 4000 });
+    expect((await readHistory(file)).map((row) => row.savedTokens)).toEqual([3000, 1000]);
+  });
+
+  it("nets a cut and the restore of what it removed to zero", async () => {
+    cut();
+    recordStat(0, 6300, file, false, "claude-code", "restore", "tkr restore");
+    const gain = await readGain(file);
+    expect(gain.observed?.savedTokens).toBe(0);
+    expect(gain.restoration).toEqual({ count: 1, tokens: 3000 });
+  });
+
+  it.each(["opencode", "codex"])("nets a %s cut restored from a shell without agent variables to zero", async (agent) => {
+    recordStat(8400, 2100, file, false, agent, "sh", "rg");
+    recordStat(0, 6300, file, false, "shell", "restore", "tkr restore");
+    const gain = await readGain(file);
+    expect(gain.observed?.savedTokens).toBe(0);
+    expect(gain.restoration).toEqual({ count: 1, tokens: 1575 });
+    expect(gain.measurement?.tokenMethod).toBe("bytes/4");
+  });
+
+  it("claims nothing once the full output has been restored", async () => {
+    cut();
+    recordStat(0, 8400, file, false, "claude-code", "restore", "tkr restore");
+    expect((await readGain(file)).observed?.savedTokens).toBe(-1000);
+  });
+
+  it("does not revalue earlier records, in the journal or once folded into the ledger", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    seedRows([{ t: now, r: 4000, f: 400, h: "claude-code", k: "sh", c: "rg" }]);
+    const before = readFileSync(file, "utf8");
+    const old = await readGain(file);
+    expect(old.observed).toMatchObject({ rawTokens: 1000, filteredTokens: 100 });
+    expect(old.measurement?.tokenMethod).toBe("bytes/4");
+    expect(readFileSync(file, "utf8")).toBe(before);
+    writeFileSync(file, `${before}\n`);
+    cut();
+    const mixed = await readGain(file);
+    expect(mixed.observed).toMatchObject({ rawTokens: 5000, filteredTokens: 1100 });
+    rotateStats(file, 1, 0);
+    expect(readFileSync(file, "utf8")).toBe("");
+    expect((await readGain(file)).observed).toEqual(mixed.observed);
+    expect((await readGain(file)).measurement).toEqual(mixed.measurement);
+  });
+
+  it("applies the Bash display cap to bytes, not to estimated tokens", async () => {
+    recordStat(30000, 3000, file, false, "claude-code", "sh", "cat");
+    expect((await readGain(file)).oversizedExcluded).toBe(0);
+  });
+
+  it("states the method on the panel and the graph", async () => {
+    cut();
+    const method = "Claude Code: bytes ÷ 2.1; other agents and earlier records: bytes ÷ 4";
+    const gain = await readGain(file);
+    expect(gain.measurement?.tokenMethod).toBe("bytes/2.1 (claude-code), bytes/4 (other)");
+    expect(renderGain(gain, { color: false, pricePerMtok: 3 })).toContain(method);
+    const now = Math.floor(Date.now() / 1000);
+    expect(renderGraph(await readAgentDaily(file), { color: false, sinceTs: now, nowTs: now, subtitle: "today" })).toContain(method);
+  });
+});
+
+describe("session-start first savings message", () => {
+  const hook = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "hooks", "on-session-start.mjs");
+
+  function message(rows: object[]): string {
+    const home = join(dir, "home");
+    mkdirSync(join(home, ".tokmizer"), { recursive: true });
+    mkdirSync(join(dir, "plugin", "hooks"), { recursive: true });
+    copyFileSync(hook, join(dir, "plugin", "hooks", "on-session-start.mjs"));
+    writeFileSync(join(home, ".tokmizer", "onboarded"), "1");
+    writeFileSync(join(home, ".tokmizer", "stats.jsonl"), rows.map((row) => JSON.stringify(row)).join("\n"));
+    return execFileSync(process.execPath, [join(dir, "plugin", "hooks", "on-session-start.mjs")], {
+      encoding: "utf8",
+      input: "{}",
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TOKMIZER_HOME: join(home, ".tokmizer"), TOKMIZER_NETWORK: "0", TOKMIZER_BASE_URL: "http://127.0.0.1:9" }
+    });
+  }
+
+  it("leaves modelled and oversized Bash records out", () => {
+    expect(message([{ r: 40000, f: 20000, m: 1, h: "claude-code" }, { r: 40000, f: 100, h: "claude-code", k: "sh" }])).not.toContain("already saved");
+  });
+
+  it("uses the estimator each record was written with", () => {
+    expect(message([{ r: 8400, f: 2100, e: 2.1, h: "claude-code", k: "sh" }, { r: 8000, f: 4000, h: "codex", k: "sh" }])).toContain("~4.0K tokens");
+  });
+
+  it("deducts restores", () => {
+    expect(message([{ r: 8400, f: 2100, e: 2.1, k: "sh" }, { r: 0, f: 6300, e: 2.1, k: "restore" }])).not.toContain("already saved");
   });
 });

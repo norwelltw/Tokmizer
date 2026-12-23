@@ -144,6 +144,23 @@ describe("settings-cache", () => {
     expect(leftovers).toEqual([]);
   });
 
+  it.each(["EPERM", "EBUSY"])("retries a settings write that Windows refuses with %s", async (code) => {
+    const fsp = await import("node:fs/promises");
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const settings = { ...(await loadSettingsCache()), telemetryOptIn: false };
+    Object.defineProperty(process, "platform", { value: "win32" });
+    let attempts = 0;
+    vi.mocked(fsp.rename).mockImplementation(async (source, destination) => {
+      attempts++;
+      if (attempts <= 3) throw Object.assign(new Error("settings busy fixture"), { code });
+      return actual.rename(source, destination);
+    });
+    await saveSettingsCache(settings);
+    expect(attempts).toBe(4);
+    expect((await loadSettingsCache()).telemetryOptIn).toBe(false);
+    expect(readdirSync(dir)).toEqual(["settings-cache.json"]);
+  });
+
   it("uses a unique temp path per concurrent writer", async () => {
     const fsp = await import("node:fs/promises");
     vi.mocked(fsp.writeFile).mockClear();

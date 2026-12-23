@@ -87,6 +87,56 @@ describe("buildSessionRecap", () => {
   });
 });
 
+describe("recap weight", () => {
+  it("leaves image reads out of the twelve files it lists", () => {
+    const events = [
+      { tool: "Read", target: "/src/old.ts" },
+      ...Array.from({ length: 11 }, (_, i) => ({ tool: "Read", target: `/src/kept${i}.ts` })),
+      { tool: "Read", target: "/shots/screen.PNG" }
+    ];
+    const recap = buildSessionRecap(events);
+    expect(recap).toContain("/src/kept0.ts");
+    expect(recap).toContain("/src/kept10.ts");
+    expect(recap).not.toContain("screen");
+    expect(recap).toContain("/src/old.ts");
+  });
+
+  it("says nothing when only images were read", () => {
+    expect(buildSessionRecap([{ tool: "Read", target: "/a.jpg" }, { tool: "Read", target: "/b.webp" }])).toBe("");
+  });
+
+  it("drops an image read whose path is longer than the recorded target", () => {
+    const deep = `/work/${"d".repeat(106)}`;
+    recordSessionEvent("long-image", { tool: "Read", target: `${deep}/shot.png` });
+    recordSessionEvent("long-image", { tool: "Read", target: `${deep}/a.ts` });
+    const recap = buildSessionRecap(readSessionEvents("long-image"));
+    expect(recap).toContain(`${deep}/a.ts`);
+    expect(recap).not.toContain("shot");
+  });
+
+  it("writes a shared cd folder once and marks the commands that ran there", () => {
+    const recap = buildSessionRecap([
+      { tool: "Bash", target: "cd /work/app && npm test", fail: 1 },
+      { tool: "Bash", target: "git status" },
+      { tool: "Bash", target: "cd /work/app; npm run lint" },
+      { tool: "Bash", target: "cd /elsewhere && ls" }
+    ]);
+    expect(recap.split("/work/app").length - 1).toBe(1);
+    expect(recap).toContain("Recent commands (· = after `cd /work/app`):");
+    expect(recap).toContain("\n  · npm test ✗ failed\n  git status\n  · npm run lint\n  cd /elsewhere && ls\n");
+  });
+
+  it("lists the files read before a run of images", () => {
+    const images = Array.from({ length: 12 }, (_, i) => ({ tool: "Read", target: `/shots/${i}.png` }));
+    expect(buildSessionRecap([{ tool: "Read", target: "/src/a.ts" }, ...images])).toContain("Files read:\n  /src/a.ts");
+  });
+
+  it("keeps a cd used by a single command as written", () => {
+    const recap = buildSessionRecap([{ tool: "Bash", target: "cd /work/app && npm test" }, { tool: "Bash", target: "git status" }]);
+    expect(recap).toContain("Recent commands:\n  cd /work/app && npm test\n  git status");
+  });
+});
+
 describe("session recap hook decision", () => {
   it("emits a recap only for compact and resume sources", async () => {
     const { recapForSessionStart } = await import("../hooks-host/session-recap");

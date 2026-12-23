@@ -107,7 +107,7 @@ describe("daemon resolver falls back to the cached bundle", () => {
     const engine = await import("../engine");
     try {
       installDaemonResolver();
-      const out = await engine.processOutput("git status", "a\n".repeat(200), null, { exitCode: 0 });
+      const out = await engine.processOutput("git status", "modified: src/some/file.ts\n".repeat(200), null, { exitCode: 0 });
       expect(out.filterId).toBe("git");
       expect(out.filteredBytes).toBeLessThan(out.rawBytes);
     } finally {

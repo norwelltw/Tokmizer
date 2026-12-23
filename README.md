@@ -207,6 +207,7 @@ Your deny and ask rules, `--disallowedTools`, `--settings`, managed policies and
 | `/tkr-compression` | `tkr compression light\|balanced\|max` | how hard output is shortened, `balanced` by default |
 | `/tkr-reducer` | `tkr reducer off\|light\|balanced\|max` | shorter replies from the model itself, `off` by default |
 | `/tkr-yolo` | `tkr yolo on\|off\|status` | very aggressive mode, see below |
+| — | `tkr context` | what fills the model's context in Claude Code, and settings to shrink it |
 | — | `tkr video on\|off\|status [--global]` | video mode, `on` by default: Blender on the GPU, images at 1280 px for Claude, render speed tips |
 | `/power` | `$power` in Codex, `/power` in most agents | plan, build, test and ship a change in one go |
 | `/tkr` | `tkr settings show\|set\|configure` | every setting |
@@ -217,9 +218,20 @@ Your deny and ask rules, `--disallowedTools`, `--settings`, managed policies and
 
 Also in the terminal: `tkr usage`, `tkr restore`, `tkr doctor [--fix]`, `tkr discover`, `tkr session`, `tkr learn`, `tkr gain --watch`, `tkr network`, `tkr filters`, `tkr migrate rtk`, `tkr setup`, `tkr uninstall`. `tkr help` lists everything.
 
-**Video mode.** The output of `hyperframes`, `ffmpeg`, `ffprobe`, `blender` and `yt-dlp` is always shortened (a Blender render log goes from 33,494 bytes to 407). Video mode is on by default. On Apple Silicon, a plain background Blender render with no Python script gets `-- --cycles-device METAL` and renders on the GPU (2x to 5x faster in our M4 Pro tests), and the output says so in a `[tkr video]` line. On macOS, an image over 1280 px that Claude reads reaches it at 1280 px on its long side (58% fewer image tokens on a 60-shot contact sheet, same answer); the file on disk is not changed, and a file whose name contains `-grand` is read at full size. After a successful render or encode, up to two `[tkr tip]` lines name a setting that is slower than the machine needs. Each tip shows once per session. Tokmizer never changes the scene settings, the images or the video files. `tkr video off` (or `--global`) runs commands as written. Measured examples: https://tokmizer.com/video
+**Video mode.** The output of `hyperframes`, `ffmpeg`, `ffprobe`, `blender` and `yt-dlp` is always shortened (a Blender render log goes from 33,494 bytes to 407). Video mode is on by default. On Apple Silicon, a plain background Blender render with no Python script gets `-- --cycles-device METAL` and renders on the GPU (2x to 5x faster in our M4 Pro tests), and the output says so in a `[tkr video]` line. On macOS, an image over 1280 px that Claude reads reaches it at 1280 px on its long side (58% fewer image tokens on a 60-shot contact sheet, same answer); the file on disk is not changed, an image more than twice as long as it is wide keeps its size, and a file whose name contains `-grand` is read at full size. After a successful render or encode, up to two `[tkr tip]` lines name a setting that is slower than the machine needs. Each tip shows once per session. Tokmizer never changes the scene settings, the images or the video files. `tkr video off` (or `--global`) runs commands as written. Measured examples: https://tokmizer.com/video
 
 `tkr usage` reads the logs Claude Code and Codex keep on your machine and prints the tokens they used, by agent and model, with the public API price (`--week`, `--all`, `--daily`, `--json`). The first run reads the logs once, later runs only what is new.
+
+**What fills the context.** Command output is only part of what you pay for: instruction files, skill lists, agent lists and MCP servers are sent again with every request. `tkr context` reads the logs Claude Code keeps on your machine (last 14 days, `--days <n>` for more) and shows what each of them cost, next to how often it was used. Nothing leaves your machine and nothing changes on its own.
+
+```bash
+tkr context                      # the report, and which settings fit your history
+tkr context --apply skills       # show the exact change and its trade-off, then ask
+tkr context --undo skills        # put one setting back here (--all: in every project)
+tkr context --undo               # put every setting back, everywhere
+```
+
+The settings: a shorter skill list, connectors you never call, Artifacts in a project that never uses them, subagents that launch their own agents, and when a conversation is compacted. Each is offered only if your history supports it (14 days for anything judged unused), and keeps the choices you already made. They take effect in the next session. `tkr uninstall` puts them back too.
 
 `tkr learn` reads this project's Claude Code history and lists commands the agent got wrong, then fixed (a wrong flag, a missing module, a zsh quirk). `tkr learn --write` saves them to `.claude/rules/tkr-command-corrections.md` so the agent runs the working form first. Nothing leaves your machine. `tkr gain --watch` keeps the savings view open and refreshes it every 2 seconds.
 
@@ -235,7 +247,7 @@ All three keep failures, distinct diagnostics and exit codes. Short or exact out
 
 > **Warning: YOLO** (`tkr yolo on`) goes further and **can remove errors, list entries and useful details**. It keeps no restore copy, so what it drops cannot be recovered. It is off by default, applies to this machine only and cannot be turned on from the dashboard. Keep it off for debugging, reviews, audits or anything that needs the full output.
 
-The **reducer** is separate: from the next session it asks the model to answer in fewer words, while keeping code, errors and security warnings. It works in Claude Code and in every agent set up with `tkr setup-<agent>`. How much it saves depends on the model.
+The **reducer** is separate: from the next session it asks the model to answer in fewer words, while keeping code, errors and security warnings. It works in Claude Code and in every agent set up with `tkr setup-<agent>`. How much it saves depends on the model, and `tkr gain` does not count it.
 
 ## Getting the full output back
 
@@ -259,7 +271,7 @@ tkr gain --failures      # commands left unchanged, and why
 tkr gain --quota 5x      # rough share of a Claude plan budget (pro, 5x or 20x)
 ```
 
-Each view also takes `--project` and `--json`. `tkr gain` estimates command-output tokens as bytes divided by four; it is not your actual usage. Restores count against the saving.
+Each view also takes `--project` and `--json`. `tkr gain` estimates command-output tokens from their size: 2.1 bytes per token in Claude Code, 4 in other agents. It is not your actual usage. It counts only output that was really shortened: the effect of the reducer is not in it, and a restore, or reading again what was cut, counts against the saving.
 
 ## /power and the reducer in other agents
 
@@ -379,7 +391,7 @@ The install ID is drawn at random on first run and says nothing about your machi
 ## Uninstall
 
 ```bash
-tkr uninstall                        # every hook, shim, PATH line, /power and reducer block Tokmizer added
+tkr uninstall                        # every hook, shim, PATH line, /power and reducer block Tokmizer added; puts tkr context settings back
 npm uninstall -g @tokmizer/plugin    # or: brew uninstall tokmizer
 ```
 

@@ -1,7 +1,9 @@
 import { seenBefore } from "./read-memory";
+import { recordCut, takeReread } from "../reread-ledger";
+import { bytesPerToken } from "../token-estimate";
 import { existsSync, writeFileSync, appendFileSync, statSync, renameSync, constants as fsConstants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { tokmizerHome } from "../paths";
 import { loadState } from "../state";
 import { detectHost, hostOutputCapBytes } from "../host-detect";
@@ -110,20 +112,23 @@ export function takeFirstSaveNotice(): string | null {
   return notice;
 }
 
-function formatTokens(bytes: number): string {
-  const tokens = Math.round(bytes / 4);
+function estimatedTokens(bytes: number, host: string | undefined): number {
+  return Math.round(bytes / (bytesPerToken(host) ?? 4));
+}
+
+function formatTokens(tokens: number): string {
   return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}K` : String(tokens);
 }
 
-function maybeNoteFirstSave(rawBytes: number, deliveredBytes: number): void {
+function maybeNoteFirstSave(rawBytes: number, deliveredBytes: number, host: string | undefined): void {
   try {
-    if (Math.round((rawBytes - deliveredBytes) / 4) < FIRST_SAVE_MIN_TOKENS) return;
+    if (estimatedTokens(rawBytes - deliveredBytes, host) < FIRST_SAVE_MIN_TOKENS) return;
     const flag = join(tokmizerHome(), "first-save");
     if (existsSync(flag)) return;
     writeFileSync(flag, String(Date.now()));
     pendingFirstSave =
-      `Tokmizer just optimized its first command output here: ~${formatTokens(rawBytes)} tokens ` +
-      `down to ~${formatTokens(deliveredBytes)}. Watch it add up: /tkr-gain`;
+      `Tokmizer just optimized its first command output here: ~${formatTokens(estimatedTokens(rawBytes, host))} tokens ` +
+      `down to ~${formatTokens(estimatedTokens(deliveredBytes, host))}. Watch it add up: /tkr-gain`;
   } catch {}
 }
 
@@ -295,6 +300,7 @@ function execEquivalent(cmd: string, resp: Payload["tool_response"]): ExecEquiva
 
 async function processAsExec(run: ExecEquivalent, payload: Payload, yolo: boolean, options: PostToolUseOptions, maxChars?: number): Promise<string | null> {
   const { processCapturedOutput } = await import("../exec/wrapper");
+  const { countedSaving } = await import("./post-tool-deps");
   let held: (() => Promise<void>) | null = null;
   const deferAccounting = (commit: () => Promise<void>): void => { held = commit; };
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -334,7 +340,9 @@ async function processAsExec(run: ExecEquivalent, payload: Payload, yolo: boolea
     else await commit();
   }
   if (unchanged || (rawBytes > 0 && (Buffer.byteLength(merged, "utf8") >= rawBytes || merged.length >= raw.length))) return null;
-  maybeNoteFirstSave(rawBytes, Buffer.byteLength(merged, "utf8"));
+  const host = detectHost(env).host;
+  const counted = countedSaving(rawBytes, Buffer.byteLength(merged, "utf8"), hostOutputCapBytes(host));
+  maybeNoteFirstSave(counted.raw, counted.filtered, host);
   return merged;
 }
 
@@ -362,8 +370,27 @@ export async function processToolOutput(payload: Payload, options: PostToolUseOp
     ? await persistedFullOutput(payload.tool_response)
     : undefined;
   if (full === null) return null;
+  if (payload.tool_name === "Read") return processRead(payload, options);
   if (full === undefined) return processPayload(payload, options);
   return processPayload({ ...payload, tool_response: { ...(payload.tool_response as object), stdout: full } }, options, PERSISTED_MAX_CHARS);
+}
+
+async function processRead(payload: Payload, options: PostToolUseOptions): Promise<string | null> {
+  const commits: (() => Promise<void>)[] = [];
+  const output = await processPayload(payload, { ...options, deferAccounting: (commit) => commits.push(commit) });
+  if (payload.session_id && payload.tool_input?.file_path && tokmizerEnabled() && !yoloEnabled()) {
+    const shown = output ?? extractOutput(payload.tool_response) ?? "";
+    const reshown = takeReread(payload.session_id, resolve(payload.cwd ?? "", payload.tool_input.file_path), shown);
+    if (reshown > 0) {
+      const { recordStat } = await import("./post-tool-deps");
+      recordStat(0, reshown, undefined, false, detectHost().host, "restore", "reread", payload.cwd);
+    }
+  }
+  for (const commit of commits) {
+    if (options.deferAccounting) options.deferAccounting(commit);
+    else await commit();
+  }
+  return output;
 }
 
 async function processPayload(payload: Payload, options: PostToolUseOptions, maxChars?: number): Promise<string | null> {
@@ -391,6 +418,9 @@ async function processPayload(payload: Payload, options: PostToolUseOptions, max
       });
     }
   }
+  const readPath = payload.tool_name === "Read" && payload.tool_input?.file_path
+    ? resolve(payload.cwd ?? "", payload.tool_input.file_path)
+    : null;
   if (payload.tool_name === "Read") {
     // A second read of the same file, or a read by line range, means the agent works on it: give it whole.
     const again = seenBefore(payload.session_id, payload.tool_input?.file_path);
@@ -482,7 +512,8 @@ async function processPayload(payload: Payload, options: PostToolUseOptions, max
     const deliveredBytes = output == null ? result.rawBytes : Buffer.byteLength(output, "utf8");
     const host = detectHost().host;
     const counted = countedSaving(result.rawBytes, deliveredBytes, hostOutputCapBytes(host));
-    if (output != null) maybeNoteFirstSave(counted.raw, counted.filtered);
+    if (output != null) maybeNoteFirstSave(counted.raw, counted.filtered, host);
+    const delivered = output;
     const kind = payload.tool_name === "Bash" ? "sh" : undefined;
     const deferred = options.deferAccounting;
     let recorded = false;
@@ -498,6 +529,7 @@ async function processPayload(payload: Payload, options: PostToolUseOptions, max
         });
       }
       recordStat(counted.raw, counted.filtered, undefined, false, host, kind, label, cwd, statOutcome(result));
+      if (readPath && payload.session_id && !yolo && delivered != null) recordCut(payload.session_id, readPath, raw, delivered, counted.raw - counted.filtered);
       await recordTelemetry({
         cmd: toolSlug,
         tokensSaved: Math.round((counted.raw - counted.filtered) / 4),

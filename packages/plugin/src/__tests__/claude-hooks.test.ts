@@ -39,7 +39,6 @@ describe.skipIf(process.platform === "win32")("Claude Code hooks for the standal
         `|${safe("/opt/tokmizer/bin/tkr")} hook session-recap`
       ],
       UserPromptSubmit: [`|${safe("/opt/tokmizer/bin/tkr")} hook reducer-prompt-submit`],
-      Stop: [`|${safe("/opt/tokmizer/bin/tkr")} hook reducer-stop`],
       UserPromptExpansion: [`|${safe("/opt/tokmizer/bin/tkr")} hook command-expansion`],
       PreToolUse: [`Bash|Read|${safe("/opt/tokmizer/bin/tkr-exec")} --pre-tool-use`],
       PostToolUse: [`Read|Grep|Glob|Bash|${safe("/opt/tokmizer/bin/tkr-exec")} --post-tool-use`]
@@ -56,6 +55,21 @@ describe.skipIf(process.platform === "win32")("Claude Code hooks for the standal
     expect(settings().model).toBe("opus");
     expect(commands().PreToolUse).toEqual(["Bash|my-guard", `Bash|Read|${safe("/new/tkr-exec")} --pre-tool-use`]);
     expect(Object.values(commands()).flat().filter((c) => c.includes("/opt/"))).toEqual([]);
+  });
+
+  it("drops the retired Stop hook on setup and on removal, and keeps the user's own", async () => {
+    mkdirSync(join(dir, "claude"), { recursive: true });
+    const retired = { type: "command", command: `${safe("/opt/tokmizer/bin/tkr")} hook reducer-stop`, timeout: 5 };
+    const withStop = (...hooks: unknown[]) => writeFileSync(claudeSettingsFile(), JSON.stringify({ hooks: { Stop: [{ matcher: "", hooks }] } }));
+    withStop(retired, { type: "command", command: "my-stop" });
+    await ensureClaudeHooks(executables, "darwin");
+    expect(commands().Stop).toEqual(["|my-stop"]);
+    withStop(retired);
+    await ensureClaudeHooks(executables, "darwin");
+    expect(commands().Stop).toBeUndefined();
+    withStop(retired);
+    expect(await removeClaudeHooks()).toBe("removed");
+    expect(commands().Stop).toBeUndefined();
   });
 
   it("upgrades hooks written by 0.9.58 in place, without duplicates", async () => {

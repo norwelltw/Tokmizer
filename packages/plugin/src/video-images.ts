@@ -12,6 +12,7 @@ import { claudeLaunchArgs, claudeLaunchRestricted, claudeReadUnrestricted, curre
 export const IMAGE_MAX_EDGE = 1280;
 const KEEP_MS = 3 * 24 * 3600 * 1000;
 const SIPS_TIMEOUT_MS = 2500;
+const MAX_RATIO = 2;
 const EXTENSIONS = new Set([".png", ".jpg", ".jpeg"]);
 
 export type ImageContext = { platform: NodeJS.Platform; cwd: string; enabled?: (cwd: string) => boolean; cacheDir?: string };
@@ -42,6 +43,10 @@ export function imageSize(buf: Buffer): { width: number; height: number } | null
   return null;
 }
 
+function tooLong(width: number, height: number): boolean {
+  return Math.max(width, height) > MAX_RATIO * Math.min(width, height);
+}
+
 function prune(dir: string, now: number): void {
   for (const name of readdirSync(dir)) {
     const file = join(dir, name);
@@ -69,7 +74,7 @@ function plan(file: string, ctx: ImageContext): Plan {
     const stat = statSync(file);
     if (!stat.isFile()) return { kind: "skip" };
     const size = imageSize(header(file));
-    if (!size || Math.max(size.width, size.height) <= IMAGE_MAX_EDGE) return { kind: "skip" };
+    if (!size || Math.max(size.width, size.height) <= IMAGE_MAX_EDGE || tooLong(size.width, size.height)) return { kind: "skip" };
     const dir = ctx.cacheDir ?? join(tokmizerHome(), "images");
     const ext = extname(file).toLowerCase();
     const key = createHash("sha256").update(`${file}\0${stat.size}\0${stat.mtimeMs}`).digest("hex").slice(0, 24);

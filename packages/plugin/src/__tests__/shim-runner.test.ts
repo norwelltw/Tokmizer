@@ -247,7 +247,7 @@ describe("runShim piped and raw-byte behavior", () => {
     const cap = captureStdout();
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     try {
-      const r = await runShim({ cmdName: "/bin/sh", args: ["-c", "for i in 1 2 3 4 5 6 7 8; do echo line$i; done; printf 'é!' >&2"] });
+      const r = await runShim({ cmdName: "/bin/sh", args: ["-c", "for i in 1 2 3 4 5 6 7 8; do printf '%0300d\\n' $i; done; printf 'é!' >&2"] });
       expect(r.filteredOut).toMatch(/\[tkr restore [0-9a-f]{16}\]/);
       expect(r.filteredErr).toBe("é!");
       const { recordStat } = await import("../stats");
@@ -255,10 +255,10 @@ describe("runShim piped and raw-byte behavior", () => {
       const stdoutBytes = Buffer.concat(cap.chunks.map((c) => Buffer.isBuffer(c) ? c : Buffer.from(c))).length;
       const stderrBytes = stderr.mock.calls.reduce((n, [c]) => n + Buffer.byteLength(c), 0);
       const deliveredBytes = stdoutBytes + stderrBytes;
-      expect(recordStat).toHaveBeenCalledWith(51, deliveredBytes, undefined, false, "cursor", "sh", expect.any(String), expect.any(String), expect.any(Object));
+      expect(recordStat).toHaveBeenCalledWith(2411, deliveredBytes, undefined, false, "cursor", "sh", expect.any(String), expect.any(String), expect.any(Object));
       expect(recordTelemetry).toHaveBeenCalledWith(expect.objectContaining({
-        tokensSaved: Math.max(0, Math.round((51 - deliveredBytes) / 4)),
-        rawTokens: 13
+        tokensSaved: Math.max(0, Math.round((2411 - deliveredBytes) / 4)),
+        rawTokens: 603
       }));
     } finally {
       cap.restore();

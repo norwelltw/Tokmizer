@@ -136,12 +136,12 @@ describe("runWrapped skips compression on failed commands", () => {
     vi.mocked(resolver.installDaemonResolver).mockImplementationOnce(() => {
       setFilterResolver(async () => ({ ...stubFilter, strip_lines_matching: [], max_lines: 2 }));
     });
-    const r = await runWrapped(["/bin/sh", ...printf("for i in 1 2 3 4 5 6 7 8; do echo line$i-of-a-longer-command-output; done")]);
+    const r = await runWrapped(["/bin/sh", ...printf("for i in 1 2 3 4 5 6 7 8; do printf '%0300d\\n' $i; done")]);
     const m = /\[tkr restore ([0-9a-f]{16})\]/.exec(r.stdout);
     expect(m).not.toBeNull();
     const { restoreCommand } = await import("../content-cache");
     const restored = await restoreCommand([m![1]]);
-    expect(restored.stdout).toBe([1, 2, 3, 4, 5, 6, 7, 8].map((i) => `line${i}-of-a-longer-command-output\n`).join(""));
+    expect(restored.stdout).toBe([1, 2, 3, 4, 5, 6, 7, 8].map((i) => `${String(i).padStart(300, "0")}\n`).join(""));
     expect(restored.stderr).toBeUndefined();
     const { recordStat } = await import("../stats");
     const { recordTelemetry } = await import("../learn/telemetry");
@@ -381,6 +381,33 @@ describe("runWrapped session recording respects gating", () => {
       delete process.env.CLAUDE_CODE_SESSION_ID;
     }
     expect(readSessionEvents("sess-wrap-virgin").length).toBe(0);
+  });
+});
+
+describe("runWrapped rereads", () => {
+  it.each([
+    [200, 1],
+    [900, 0]
+  ])("counts %i cut lines shown again %i time(s): an output left out of the savings is never deducted", async (count, debits) => {
+    const { mkdtempSync, realpathSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { recordStat } = await import("../stats");
+    const { installDaemonResolver } = await import("../daemon/resolver");
+    const file = join(realpathSync(mkdtempSync(join(tmpdir(), "tkr-over-"))), "big.log");
+    writeFileSync(file, Array.from({ length: count }, (_, i) => `${i % 9 === 0 ? "keep" : "drop"} ${String(i).padStart(5, "0")} ${"v".repeat(40)}\n`).join(""));
+    process.env.CLAUDE_CODE_SESSION_ID = `sess-over-${count}`;
+    try {
+      vi.mocked(installDaemonResolver).mockImplementationOnce(() => setFilterResolver(async () => ({ ...stubFilter, strip_lines_matching: ["^drop"] })));
+      const first = await runWrapped(["cat", file]);
+      expect(first.stdout).not.toContain("drop 00001");
+      vi.mocked(installDaemonResolver).mockImplementationOnce(() => setFilterResolver(async () => null));
+      const second = await runWrapped(["tail", "-n", "50", file]);
+      expect(second.stdout).toContain("drop");
+    } finally {
+      delete process.env.CLAUDE_CODE_SESSION_ID;
+    }
+    expect(vi.mocked(recordStat).mock.calls.filter((c) => c[5] === "restore")).toHaveLength(debits);
   });
 });
 

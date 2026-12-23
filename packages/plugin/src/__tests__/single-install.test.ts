@@ -16,7 +16,6 @@ const node = {
   reducerStart: `node "${R}/dist/hooks-host/reducer-session-start.js"`,
   recap: `node "${R}/dist/hooks-host/session-recap.js"`,
   prompt: `node "${R}/dist/hooks-host/reducer-prompt-submit.js"`,
-  stop: `node "${R}/dist/hooks-host/reducer-stop.js"`,
   pre: `node "${R}/dist/hooks-host/pre-tool-use.js"`,
   post: `node "${R}/dist/hooks-host/post-tool-use.js"`
 };
@@ -59,7 +58,7 @@ beforeEach(() => {
   writeFileSync(hooksFile(), JSON.stringify({ hooks: {
     SessionStart: [{ matcher: "", hooks: [{ command: node.session }, { command: node.reducerStart }, { command: node.recap }] }],
     UserPromptSubmit: [{ matcher: "", hooks: [{ command: node.prompt }] }],
-    Stop: [{ matcher: "", hooks: [{ command: node.stop }, { command: "custom-stop" }] }],
+    Stop: [{ matcher: "", hooks: [{ command: "custom-stop" }] }],
     PreToolUse: [{ hooks: [{ command: node.pre }] }],
     PostToolUse: [{ hooks: [{ command: node.post }] }]
   } }));
@@ -80,7 +79,7 @@ describe.skipIf(process.platform === "win32")("standalone executable installatio
     expect(commands()).toEqual({
       SessionStart: [`"${R}/dist/bin/tkr" hook session-start`, `"${R}/dist/bin/tkr" hook reducer-session-start`, `"${R}/dist/bin/tkr" hook session-recap`],
       UserPromptSubmit: [`"${R}/dist/bin/tkr" hook reducer-prompt-submit`],
-      Stop: [`"${R}/dist/bin/tkr" hook reducer-stop`, "custom-stop"],
+      Stop: ["custom-stop"],
       PreToolUse: [`"${R}/dist/bin/tkr" hook pre-tool-use`],
       PostToolUse: [`"${R}/dist/bin/tkr" hook post-tool-use`]
     });
@@ -105,7 +104,8 @@ describe.skipIf(process.platform === "win32")("standalone executable installatio
     expect(installSingle(directory, "darwin", "arm64")).toBe(false);
     expect(existsSync(join(directory, "dist", "bin", "tkr"))).toBe(false);
     installNative(directory, "darwin", "arm64");
-    expect(commands().Stop).toEqual([node.stop, "custom-stop"]);
+    expect(commands().UserPromptSubmit).toEqual([node.prompt]);
+    expect(commands().Stop).toEqual(["custom-stop"]);
     expect(commands().PreToolUse).toEqual([node.pre]);
   });
 
@@ -145,12 +145,12 @@ describe.skipIf(process.platform === "win32")("standalone executable installatio
     expect(existsSync(join(directory, "dist", "bin", "tkr.exe"))).toBe(true);
     expect(installNative(directory, "win32", "x64")).toBe(false);
     const hooks = JSON.parse(readFileSync(hooksFile(), "utf8")).hooks;
-    expect(hooks.Stop[0].hooks[0]).toEqual({ command: `${R}/dist/bin/tkr.exe`, args: ["hook", "reducer-stop"] });
+    expect(hooks.UserPromptSubmit[0].hooks[0]).toEqual({ command: `${R}/dist/bin/tkr.exe`, args: ["hook", "reducer-prompt-submit"] });
     expect(hooks.PreToolUse[0].hooks[0]).toEqual({ command: `${R}/dist/bin/tkr.exe`, args: ["hook", "pre-tool-use"] });
     vi.stubEnv("TOKMIZER_SINGLE_EXEC", "0");
     installSingle(directory, "win32", "x64");
     installNative(directory, "win32", "x64");
-    expect(JSON.parse(readFileSync(hooksFile(), "utf8")).hooks.Stop[0].hooks[0]).toEqual({ command: node.stop });
+    expect(JSON.parse(readFileSync(hooksFile(), "utf8")).hooks.UserPromptSubmit[0].hooks[0]).toEqual({ command: node.prompt });
   });
 });
 

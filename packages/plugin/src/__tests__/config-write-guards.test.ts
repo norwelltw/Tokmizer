@@ -26,6 +26,17 @@ describe.skipIf(process.platform === "win32")("writing an agent configuration fi
     expect(readFileSync(file, "utf8")).toBe("{}\n");
   });
 
+  it("never writes through a link planted at its temporary path", async () => {
+    const file = join(dir, "settings.local.json");
+    const outside = join(dir, "outside");
+    writeFileSync(file, "{}\n");
+    writeFileSync(outside, "keep\n");
+    symlinkSync(outside, `${file}.tmp-${process.pid}`);
+    expect(await writeTextPreserving(file, "{\"a\":1}\n")).toBe(true);
+    expect(readFileSync(outside, "utf8")).toBe("keep\n");
+    expect(readFileSync(file, "utf8")).toBe("{\"a\":1}\n");
+  });
+
   it("still writes through a link whose target exists", async () => {
     const real = join(dir, "real.json");
     writeFileSync(real, "{}\n");

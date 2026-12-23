@@ -169,3 +169,19 @@ describe("Read rules in Claude Code settings", () => {
     expect(claudeReadUnrestricted(project, dirs)).toBe(false);
   });
 });
+
+describe("strips", () => {
+  it.each([[2400, 627], [627, 2400]])("keeps a %ix%i strip at full size", (width, height) => {
+    const strip = join(dir, "strip.png");
+    writeFileSync(strip, png(width, height));
+    expect(smallerImage(strip, { platform: "darwin", cwd: dir, enabled: on, cacheDir: cache })).toBeNull();
+    expect(existsSync(cache)).toBe(false);
+  });
+
+  it.skipIf(process.platform !== "darwin")("still shrinks an ordinary wide image", () => {
+    const wide = join(dir, "wide.png");
+    writeFileSync(wide, png(1600, 900));
+    smallerImage(wide, { platform: "darwin", cwd: dir, enabled: on, cacheDir: cache });
+    expect(existsSync(cache)).toBe(true);
+  });
+});

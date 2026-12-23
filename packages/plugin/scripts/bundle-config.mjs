@@ -2,15 +2,24 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { tsImport } from "tsx/esm/api";
+import { scanText } from "./secret-scan.mjs";
 
 export const releaseDefines = { "process.env.TOKMIZER_RELEASE_BUILD": '"1"' };
+
+export async function sealedRules(seal) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const sealed = await seal();
+    if (scanText(sealed, "sealed rules").length === 0) return sealed;
+  }
+  throw new Error("sealed rules still look like a secret after 20 attempts");
+}
 
 export async function bundleDefines(directory) {
   const { buildDefaultRules } = await tsImport("../src/default-rules-build.ts", import.meta.url);
   const version = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).version;
   return {
     ...releaseDefines,
-    "process.env.TOKMIZER_DEFAULT_RULES": JSON.stringify(await buildDefaultRules()),
+    "process.env.TOKMIZER_DEFAULT_RULES": JSON.stringify(await sealedRules(buildDefaultRules)),
     "process.env.TOKMIZER_BUILD_VERSION": JSON.stringify(version)
   };
 }

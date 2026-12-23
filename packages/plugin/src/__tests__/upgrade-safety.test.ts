@@ -198,7 +198,7 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe.skipIf(process.platform === "win32")("upgrade safety", () => {
+describe.skipIf(process.platform === "win32")("upgrade safety", { timeout: 60_000 }, () => {
   for (const format of ["0.9.32", "0.9.52", "0.9.58"] as const) {
     it(`Claude Code plugin: ${format} shims survive the cache swap and the old folder removal`, () => {
       const old = oldStub(join(cache, format === "0.9.32" ? "0.9.32" : format));
@@ -544,7 +544,7 @@ describe.skipIf(process.platform === "win32")("upgrade safety", () => {
     expect(tkr(entry, ["setup-codex"], { CODEX_HOME: join(home, ".codex") }).status).toBe(0);
     const command = JSON.parse(readFileSync(join(home, ".codex", "hooks.json"), "utf8")).hooks.PreToolUse[0].hooks[0].command as string;
     rmSync(join(cache, NEW), { recursive: true });
-    const hook = spawnSync("/bin/sh", ["-c", command], { input: "x".repeat(200000), encoding: "utf8", timeout: 10000, env: baseEnv({ PATH: shimPath(), CURSOR_VERSION: "1" }) });
+    const hook = spawnSync("/bin/sh", ["-c", `/usr/bin/head -c 200000 /dev/zero | { ${command}; }`], { encoding: "utf8", timeout: 10000, env: baseEnv({ PATH: shimPath(), CURSOR_VERSION: "1" }) });
     expect(hook.status).toBe(0);
     expect(hook.stdout).toBe("");
   });

@@ -107,6 +107,14 @@ describe("user filters", () => {
     expect(result.output).toBe("keep\nbundle-noise 2\n");
   });
 
+  it("applies to a short file read too", async () => {
+    writeFilter("mine.toml", '[filters.reads]\nmatch_command = "^cat\\\\s"\nstrip_lines_matching = ["^user-noise"]\n');
+    await trustUserFilters();
+    const result = await processOutput("cat a.log", "keep\nuser-noise 1\n", null, { resolver: bundleResolver });
+    expect(result.filterId).toBe("user/reads");
+    expect(result.output).toBe("keep\n");
+  });
+
   it("falls back to the bundle filter when no user filter matches", async () => {
     writeFilter("mine.toml", '[filters.other]\nmatch_command = "^othertool(\\\\s|$)"\nmax_lines = 2\n');
     await trustUserFilters();

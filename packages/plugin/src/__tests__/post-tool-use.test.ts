@@ -826,3 +826,175 @@ describe("session working-set recording", () => {
     expect(readSessionEvents("default").length).toBe(0);
   });
 });
+
+const bashResponse = (stdout: string, extra: Record<string, unknown> = {}) => ({ stdout, stderr: "", interrupted: false, isImage: false, ...extra });
+const kept = async (_cmd: string, raw: string) => ({ output: raw, filterId: null, rawBytes: Buffer.byteLength(raw), filteredBytes: Buffer.byteLength(raw), debugBypass: false, droppedTail: null });
+
+describe("rereading what was cut", () => {
+  const lines = Array.from({ length: 80 }, (_, i) => `export const entry${i} = "${"v".repeat(20)}${i}";`);
+  const body = lines.join("\n") + "\n";
+
+  async function setup() {
+    const { mkdtempSync, realpathSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "tkr-reread-")));
+    const file = join(dir, "entries.ts");
+    writeFileSync(file, body);
+    const { recordStat } = await import("../stats");
+    vi.mocked(recordStat).mockClear();
+    const session_id = `reread-${Math.random().toString(36).slice(2)}`;
+    const shell = (command: string, stdout: string) => processToolOutput({ session_id, cwd: dir, tool_name: "Bash", tool_input: { command }, tool_response: bashResponse(stdout) });
+    const debits = () => vi.mocked(recordStat).mock.calls.filter((c) => c[5] === "restore");
+    const tail = async (from: number) => {
+      const { processOutput } = await import("../engine");
+      vi.mocked(processOutput).mockImplementationOnce(kept as never);
+      await shell(`tail -n ${80 - from} entries.ts`, lines.slice(from).join("\n") + "\n");
+    };
+    const savedBy = async (label: string) => {
+      const [raw, shown] = vi.mocked(recordStat).mock.calls.find((c) => c[5] !== "restore" && String(c[6]).startsWith(label.split(" ")[0]!))!;
+      return (raw as number) - (shown as number);
+    };
+    const read = (input: Record<string, unknown> = {}) => processToolOutput({ session_id, cwd: dir, tool_name: "Read", tool_input: { file_path: file, ...input }, tool_response: { type: "text", file: { content: body } } });
+    return { dir, file, session_id, shell, debits, tail, savedBy, read, writeFileSync };
+  }
+
+  it("deducts the cut lines shown again by tail, once, and never more than was saved", async () => {
+    const t = await setup();
+    await t.shell("cat entries.ts", body);
+    expect(t.debits()).toHaveLength(0);
+    await t.tail(40);
+    expect(t.debits()).toHaveLength(1);
+    const [raw, shown, , , , , label] = t.debits()[0]!;
+    expect(raw).toBe(0);
+    expect(shown).toBe(Buffer.byteLength(lines.slice(40).join("\n") + "\n"));
+    expect(label).toBe("reread");
+    await t.tail(40);
+    expect(t.debits()).toHaveLength(1);
+  });
+
+  it("deducts a Read of a file cut by a shell command", async () => {
+    const t = await setup();
+    await t.shell("cat entries.ts", body);
+    await processToolOutput({ session_id: t.session_id, cwd: t.dir, tool_name: "Read", tool_input: { file_path: t.file, offset: 1 }, tool_response: { type: "text", file: { content: body } } });
+    expect(t.debits()).toHaveLength(1);
+    expect(t.debits()[0]![1]).toBe(await t.savedBy("cat entries.ts"));
+  });
+
+  it("deducts the lines a Read cut and a later command shows", async () => {
+    const t = await setup();
+    expect(await t.read()).toContain("[tkr restore ");
+    await t.tail(40);
+    expect(t.debits()).toHaveLength(1);
+    expect(t.debits()[0]![1]).toBe(Buffer.byteLength(lines.slice(40).join("\n") + "\n"));
+  });
+
+  it("deducts only what a shortened Read shows again", async () => {
+    const t = await setup();
+    await t.shell("cat entries.ts", body);
+    const shown = (await t.read())!;
+    const again = lines.filter((line) => shown.split("\n").includes(line));
+    expect(again.length).toBeLessThan(lines.length);
+    expect(t.debits().reduce((n, c) => n + (c[1] as number), 0)).toBeLessThanOrEqual(Buffer.byteLength(again.join("\n") + "\n"));
+  });
+
+  it("still deducts the rest after a partial tkr restore", async () => {
+    const t = await setup();
+    const id = /\[tkr restore ([0-9a-f]+)\]/.exec((await t.read())!)![1]!;
+    const { restoreCommand } = await import("../content-cache");
+    expect((await restoreCommand([id, "--lines", "41:50"])).code).toBe(0);
+    expect((await restoreCommand([id, "--grep", "entry5[0-4] "])).code).toBe(0);
+    await t.tail(40);
+    expect(t.debits()).toHaveLength(1);
+    expect(t.debits()[0]![1]).toBe(Buffer.byteLength(lines.slice(55).join("\n") + "\n"));
+  });
+
+  it("deducts nothing after the file changed", async () => {
+    const t = await setup();
+    await t.shell("cat entries.ts", body);
+    t.writeFileSync(t.file, body + "// more\n");
+    await t.tail(40);
+    expect(t.debits()).toHaveLength(0);
+  });
+
+  it("deducts nothing twice for a cut already fetched with tkr restore", async () => {
+    const t = await setup();
+    const out = await processToolOutput({ session_id: t.session_id, cwd: t.dir, tool_name: "Read", tool_input: { file_path: t.file }, tool_response: { type: "text", file: { content: body } } });
+    const id = /\[tkr restore ([0-9a-f]+)\]/.exec(out!)![1]!;
+    const { restoreCommand } = await import("../content-cache");
+    expect((await restoreCommand([id])).code).toBe(0);
+    await t.tail(40);
+    expect(t.debits()).toHaveLength(0);
+  });
+});
+
+describe("first save notice", () => {
+  it("states Claude Code tokens at the rate of the local counter", async () => {
+    const { detectHost } = await import("../host-detect");
+    const { processOutput } = await import("../engine");
+    const { takeFirstSaveNotice } = await import("../hooks-host/post-tool-use");
+    const { rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tokmizerHome } = await import("../paths");
+    takeFirstSaveNotice();
+    rmSync(join(tokmizerHome(), "first-save"), { force: true });
+    vi.mocked(detectHost).mockReturnValue({ host: "claude-code" } as never);
+    vi.mocked(processOutput).mockImplementationOnce(async () => ({ output: "ok", filterId: "make", rawBytes: 4200, filteredBytes: 2, debugBypass: false, droppedTail: null }));
+    await processToolOutput({ tool_name: "Bash", tool_input: { command: "cd . ; make" }, tool_response: bashResponse("x".repeat(4200)) });
+    vi.mocked(detectHost).mockReturnValue({ host: "shell" } as never);
+    expect(takeFirstSaveNotice()).toContain("~2.0K tokens");
+  });
+});
+
+describe("rereading a cut in several pieces", () => {
+  async function ledger(body: string, delivered: string, saved: number) {
+    const { mkdtempSync, realpathSync, statSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { recordCut, takeReread } = await import("../reread-ledger");
+    const { sessionFile } = await import("../session-log");
+    const file = join(realpathSync(mkdtempSync(join(tmpdir(), "tkr-pieces-"))), "big.log");
+    writeFileSync(file, body);
+    const session = `pieces-${Math.random().toString(36).slice(2)}`;
+    recordCut(session, file, body, delivered, saved);
+    return { size: () => statSync(sessionFile(session).replace(/\.jsonl$/, ".cuts")).size, record: (shown: string, amount: number) => recordCut(session, file, body, shown, amount), take: (shown: string) => takeReread(session, file, shown) };
+  }
+
+  const lines = Array.from({ length: 600 }, (_, i) => `entry ${String(i).padStart(4, "0")} ${"v".repeat(40)}`);
+  const body = lines.join("\n") + "\n";
+  const size = (from: number, to: number) => Buffer.byteLength(lines.slice(from, to).join("\n") + "\n");
+
+  it("takes back each part as it is shown, then the whole cut once all of it came back", async () => {
+    const t = await ledger(body, "header\n", size(0, 600) - 7);
+    expect(t.take(lines.slice(0, 5).join("\n"))).toBe(size(0, 5));
+    expect(t.take(lines.slice(0, 5).join("\n"))).toBe(0);
+    expect(t.take(body)).toBe(size(0, 600) - 7 - size(0, 5));
+    expect(t.take(body)).toBe(0);
+  });
+
+  it("keeps a small ledger for a huge file and still takes back the right share", async () => {
+    const many = Array.from({ length: 50_000 }, (_, i) => `request ${String(i).padStart(6, "0")} ${"v".repeat(40)}`);
+    const huge = many.join("\n") + "\n";
+    const half = many.slice(0, 25_000).join("\n") + "\n";
+    const t = await ledger(huge, "header\n", Buffer.byteLength(huge));
+    expect(t.size()).toBeLessThan(40_000);
+    const first = t.take(half);
+    expect(Math.abs(first / Buffer.byteLength(half) - 1)).toBeLessThan(0.1);
+    expect(first + t.take(huge)).toBe(Buffer.byteLength(huge));
+  });
+
+  it("counts every removed copy of a repeated line", async () => {
+    const repeated = "the same line again and again\n".repeat(2000) + "one other line\n";
+    const saved = Buffer.byteLength(repeated) - 7;
+    const t = await ledger(repeated, "header\n", saved);
+    expect(t.take(repeated)).toBe(saved);
+  });
+
+  it("keeps the first cut when the same file is cut again, without taking a shown line twice", async () => {
+    const t = await ledger(body, "header\n", size(0, 600));
+    t.record(lines.slice(0, 300).join("\n"), size(300, 600));
+    expect(t.take(lines.slice(300).join("\n"))).toBe(size(300, 600));
+    expect(t.take(lines.slice(300).join("\n"))).toBe(size(300, 600));
+    expect(t.take(lines.slice(300).join("\n"))).toBe(0);
+  });
+});

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import os from "node:os";
 import { runWizard } from "../wizard";
 import { heartbeat, activate, maybeAutoEnroll } from "../license";
 import { baseUrlFromEnv } from "../base-url";
@@ -99,6 +100,41 @@ async function noticeLines(): Promise<string[]> {
   return notices.length ? ["", ...notices] : [];
 }
 
+async function contextCommand(argv: string[]): Promise<void> {
+  const { runContext } = await import("../context/command");
+  const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  let read = 0;
+  let told = false;
+  process.exitCode = await runContext(argv, {
+    env: process.env,
+    home: os.homedir(),
+    cwd: process.cwd(),
+    now: Date.now(),
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(text),
+    onProgress: (bytes) => {
+      read += bytes;
+      if (!told && read > 1024 * 1024 * 1024 && process.stderr.isTTY) {
+        told = true;
+        process.stderr.write("Reading your Claude Code history, this can take a while...\n");
+      }
+    },
+    ...(tty
+      ? {
+          confirm: async () => {
+            const readline = await import("node:readline/promises");
+            const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+            try {
+              return ["y", "yes"].includes((await rl.question("Apply these changes? [y/N] ")).trim().toLowerCase());
+            } finally {
+              rl.close();
+            }
+          }
+        }
+      : {})
+  });
+}
+
 async function migrateCommand(argv: string[]): Promise<void> {
   const usage = "Usage: tkr migrate rtk [--dry-run] [--yes] [--shim] | tkr migrate rtk --undo\n";
   const flags = argv.slice(1);
@@ -173,6 +209,9 @@ function help(): void {
       "  usage [--week|--month|--all]      tokens and API price of Claude Code and Codex (default 30 days)",
       "        [--day] [--claude|--codex]  today only, one agent only",
       "        [--daily|--json]            per-day bar chart, JSON",
+      "  context [--days <n>]              what fills the model's context and what it costs (Claude Code, default 14 days)",
+      "  context --apply [name] [--yes]    preview a context setting, then apply it once you agree",
+      "  context --undo [name] [--all]     put the settings back; a name alone acts here, --all in every project",
       "  session                           this session's tkr coverage",
       "  learn [--all] [--since <days>]    commands the agent got wrong then fixed, from Claude Code history",
       "        [--min <count>] [--write]   only pairs seen that often (default 2); save .claude/rules/tkr-command-corrections.md",
@@ -409,7 +448,8 @@ async function uninstallEverything(): Promise<void> {
   const { removeVibeHook, removeAntigravityHook } = await import("../agent-command-hooks");
   const { rm } = await import("node:fs/promises");
   const { hookLauncherFile } = await import("../shim/launcher");
-  const lines: string[] = [];
+  const { removeContextSettings } = await import("../context/apply");
+  const lines = await removeContextSettings().catch(() => ["Could not put your context settings back; run tkr context --undo."]);
   const removals: [string, () => Promise<string>][] = [
     ["Claude Code", removeClaudeHooks],
     ["Codex", removeCodexHook],
@@ -440,8 +480,11 @@ async function uninstallEverything(): Promise<void> {
   if (shims) lines.push(`Removed ${shims} command shims.`);
   for (const f of (await setGlobalPath(false)).files) lines.push(`Removed the Tokmizer PATH line from ${f} (backup in ~/.tokmizer/backup/rc).`);
   await rm(hookLauncherFile(), { force: true }).catch(() => {});
+  const { spareCacheDirs } = await import("../content-cache");
+  const spare = await spareCacheDirs();
   lines.push(
     "Your shell and agents now run without Tokmizer. Your savings history stays in ~/.tokmizer, with the command outputs cached for `tkr restore` (delete that folder to erase them).",
+    ...(spare.length ? [`Outputs cached from a sandbox are in ${spare.join(" and ")} (delete that too).`] : []),
     "To remove the program itself: npm uninstall -g @tokmizer/plugin, brew uninstall tokmizer, or /plugin uninstall tokmizer@tokmizer in Claude Code."
   );
   process.stdout.write(`${lines.join("\n")}\n`);
@@ -520,7 +563,7 @@ async function main(): Promise<void> {
     if (ctx) process.stdout.write(ctx.text);
     return;
   }
-  if (!["rtk-compat", "shims-heal", "rewrite", "help", "--help", "-h"].includes(cmd) && !(cmd === "doctor" && rest[0] !== "--fix")) {
+  if (!["rtk-compat", "shims-heal", "rewrite", "context", "help", "--help", "-h"].includes(cmd) && !(cmd === "doctor" && rest[0] !== "--fix")) {
     const healed = await healInstall({ shimJs: resolveShimJsPath(), rc: true }).catch(() => null);
     if (healed?.globalPathRemoved.length) process.stderr.write(`${removedPathNotice(healed.globalPathRemoved)}\n`);
     if (cmd !== "doctor") for (const line of await repairIntegrations().catch(() => [])) process.stderr.write(`${line}\n`);
@@ -541,6 +584,11 @@ async function main(): Promise<void> {
     }
     cmd = action.argv[0]!;
     rest = action.argv.slice(1);
+  }
+
+  if (cmd === "context") {
+    await contextCommand(rest);
+    return;
   }
 
   if (cmd === "migrate") {

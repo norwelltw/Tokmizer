@@ -1,6 +1,6 @@
 import { readStdin } from "../stdin";
 import { isEntryModule } from "../entry";
-import { readSessionEvents, buildSessionRecap, pruneSessions } from "../session-log";
+import { readSessionEvents, buildSessionRecap, pruneSessions, RESTORE_HINT } from "../session-log";
 import { forgetSession } from "../repeat-guard";
 import { telemetryNoticeLine } from "../telemetry-hint";
 import { codexHookNoticeLine } from "../codex-hook-notice";
@@ -47,7 +47,8 @@ export async function handleSessionStart(payload: SessionStartPayload): Promise<
   if (payload.session_id && payload.source !== "startup") forgetSession(payload.session_id);
   const recap = await recapForSessionStart(payload);
   const note = payload.source !== "resume" && (await compressionOn()) ? RESTORE_NOTE : null;
-  return [recap, note].filter((part): part is string => part !== null).join("\n\n") || null;
+  const body = note ? recap?.replace(`\n${RESTORE_HINT}`, "") ?? null : recap;
+  return [body, note].filter((part): part is string => part !== null).join("\n\n") || null;
 }
 
 export const RESTORE_NOTE = "Tokmizer cuts long command output. `[tkr restore <id>]` marks a cut: run `tkr restore <id>` (`--lines a:b` for a range) instead of re-running the command. Clean successes carry no marker; `tkr restore --list` shows their saved originals.";

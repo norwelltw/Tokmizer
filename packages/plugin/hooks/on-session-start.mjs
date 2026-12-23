@@ -141,9 +141,10 @@ try {
         if (!line.trim()) continue;
         try {
           const rec = JSON.parse(line);
-          if (typeof rec.r === "number" && typeof rec.f === "number") {
-            rawB += rec.r;
-            filtB += rec.f;
+          if (typeof rec.r === "number" && typeof rec.f === "number" && !rec.m && !(rec.k === "sh" && rec.r > 30000)) {
+            const scale = rec.e > 0 ? 4 / rec.e : 1;
+            rawB += rec.r * scale;
+            filtB += rec.f * scale;
           }
         } catch {}
       }

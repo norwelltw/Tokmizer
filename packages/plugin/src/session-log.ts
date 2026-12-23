@@ -19,6 +19,9 @@ const MAX_FILE_BYTES = 96 * 1024;
 const KEPT_LINES = 500;
 const RETENTION_MS = 7 * 24 * 3600 * 1000;
 const TARGET_MAX = 120;
+const IMAGE_PATH = /\.(?:png|jpe?g|gif|webp)$/i;
+const LEADING_CD = /^cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*(?=\S)/;
+export const RESTORE_HINT = "Originals of trimmed outputs stay recoverable: tkr restore <hash>.";
 
 function sessionsDir(): string {
   return join(tokmizerHome(), "sessions");
@@ -35,6 +38,12 @@ export function redactTarget(target: string): string {
   return maskSecrets(attachedPassword).slice(0, TARGET_MAX);
 }
 
+function recordedTarget(ev: SessionEvent): string {
+  const target = redactTarget(ev.target);
+  const ext = ev.tool === "Read" ? IMAGE_PATH.exec(ev.target)?.[0] : undefined;
+  return ext && !IMAGE_PATH.test(target) ? `${target.slice(0, TARGET_MAX - ext.length - 1)}…${ext}` : target;
+}
+
 export function recordSessionEvent(sessionId: string, ev: SessionEvent): void {
   try {
     const file = sessionFile(sessionId);
@@ -42,7 +51,7 @@ export function recordSessionEvent(sessionId: string, ev: SessionEvent): void {
     const line = JSON.stringify({
       t: ev.t ?? Math.floor(Date.now() / 1000),
       tool: ev.tool,
-      target: redactTarget(ev.target),
+      target: recordedTarget(ev),
       ...(ev.fail ? { fail: 1 } : {})
     });
     appendFileSync(file, `${line}\n`, { mode: 0o600 });
@@ -87,6 +96,16 @@ export function pruneSessions(): void {
   } catch {}
 }
 
+function sharedCdDir(targets: string[]): string | null {
+  const counts = new Map<string, number>();
+  for (const target of targets) {
+    const dir = LEADING_CD.exec(target)?.[1];
+    if (dir) counts.set(dir, (counts.get(dir) ?? 0) + 1);
+  }
+  const [best] = [...counts].sort((a, b) => b[1] - a[1]);
+  return best && best[1] > 1 ? best[0] : null;
+}
+
 export function buildSessionRecap(events: SessionEvent[]): string {
   if (events.length === 0) return "";
 
@@ -106,7 +125,7 @@ export function buildSessionRecap(events: SessionEvent[]): string {
 
   const lines: string[] = ["Tokmizer session recap (this session before context trimming):"];
 
-  const files = [...fileCounts.entries()].slice(-12);
+  const files = [...fileCounts.entries()].filter(([path]) => !IMAGE_PATH.test(path)).slice(-12);
   if (files.length > 0) {
     lines.push("Files read:");
     for (const [path, n] of files) {
@@ -127,12 +146,16 @@ export function buildSessionRecap(events: SessionEvent[]): string {
     recent.unshift(c);
   }
   if (recent.length > 0) {
-    lines.push("Recent commands:");
+    const dir = sharedCdDir(recent.map((c) => c.target));
+    lines.push(dir ? `Recent commands (· = after \`cd ${dir}\`):` : "Recent commands:");
     for (const c of recent) {
-      lines.push(c.fail ? `  ${c.target} ✗ failed` : `  ${c.target}`);
+      const cd = LEADING_CD.exec(c.target);
+      const target = dir && cd?.[1] === dir ? `· ${c.target.slice(cd[0].length)}` : c.target;
+      lines.push(c.fail ? `  ${target} ✗ failed` : `  ${target}`);
     }
   }
 
-  lines.push("Originals of trimmed outputs stay recoverable: tkr restore <hash>.");
+  if (lines.length === 1) return "";
+  lines.push(RESTORE_HINT);
   return lines.slice(0, 30).join("\n");
 }

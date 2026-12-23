@@ -1,4 +1,5 @@
 import { readFile, writeFile, rename, mkdir, chmod, stat, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { entryWords } from "./single-entries";
@@ -48,7 +49,7 @@ export function resolveConfigPath(file: string): string {
 
 export async function writeTextPreserving(file: string, text: string): Promise<boolean> {
   const target = resolveConfigPath(file);
-  const tmp = `${target}.tmp-${process.pid}`;
+  const tmp = `${target}.tmp-${randomUUID()}`;
   try {
     await mkdir(dirname(target), { recursive: true });
     let mode = 0o600;
@@ -56,7 +57,7 @@ export async function writeTextPreserving(file: string, text: string): Promise<b
       mode = (await stat(target)).mode & 0o777;
     } catch {}
     if (process.platform !== "win32" && existsSync(target) && (mode & 0o200) === 0) return false;
-    await writeFile(tmp, text, { mode });
+    await writeFile(tmp, text, { mode, flag: "wx" });
     await chmod(tmp, mode);
     await rename(tmp, target);
     return true;

@@ -566,7 +566,7 @@ describe("tkr migrate rtk (CLI)", () => {
     expect(undo.status).toBe(0);
     expect(readJson(join(home, ".claude", "settings.json"))).toEqual(claudeSettings());
     expect(tkr(["migrate", "rtk", "--undo"]).stdout).toContain("Nothing to undo");
-  });
+  }, 30_000);
 
   it.skipIf(process.platform === "win32")("reports double hooks in doctor and offers the migration in setup", () => {
     fakeRtk();

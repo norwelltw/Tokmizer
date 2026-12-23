@@ -8,6 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { processOutput, type FilterResolver } from "../engine";
+import { readTarget, recordCut, takeReread } from "../reread-ledger";
 import { slugKey } from "../contracts";
 import { resolveAllowedFilters } from "../default-rules";
 import { loadState } from "../state";
@@ -15,7 +16,7 @@ import { tokmizerHome } from "../paths";
 import { graceExceeded } from "../entitlement";
 import { recordEvent } from "../learn/recorder";
 import { recordTelemetry } from "../learn/telemetry";
-import { recordStat, countedSaving, statCmdLabel, statOutcome } from "../stats";
+import { OVERSIZED_SHELL_BYTES, recordStat, countedSaving, statCmdLabel, statOutcome } from "../stats";
 import { recordSessionEvent } from "../session-log";
 import { loadSettingsCache } from "../settings-cache";
 import { detectHost, hostOutputCapBytes } from "../host-detect";
@@ -509,6 +510,12 @@ export async function processCapturedOutput(
       recorded = true;
       try {
         recordStat(counted.raw, counted.filtered, undefined, false, host, "sh", statCmdLabel(cmdLine), cwd, statOutcome(processed));
+        const target = sessionId && !yolo ? readTarget(argv, cwd) : null;
+        if (sessionId && target) {
+          const reshown = takeReread(sessionId, target, deliveredStdout);
+          if (reshown > 0) recordStat(0, reshown, undefined, false, host, "restore", "reread", cwd);
+          if (counted.raw <= OVERSIZED_SHELL_BYTES) recordCut(sessionId, target, stdout, deliveredStdout, counted.raw - counted.filtered);
+        }
 
         if (state) {
           await recordEvent({

@@ -210,84 +210,14 @@ describe("reducer stop hook (real dist bundle)", () => {
     }
   }
 
-  it("active: credits savings in local stats as a modeled entry", () => {
-    writeSettings(home, "max");
+  it.each(["light", "balanced", "max"])("%s: a turn records no saving, locally or in telemetry", (level) => {
+    writeSettings(home, level);
     writeState(home, {});
-    writeFileSync(join(home, "skills", "reducer-max.md"), "RULESET");
+    writeFileSync(join(home, "skills", `reducer-${level}.md`), "RULESET");
     const t = writeTranscript(4000);
-    runHook(stopHook, home, JSON.stringify({ transcript_path: t }));
-    const s = statsFile();
-    expect(s).toBeTruthy();
-    const rec = JSON.parse(s!.trim().split("\n").pop()!);
-    expect(rec.m).toBe(1);
-    expect(rec.r - rec.f).toBe(2000 * 4);
-  });
-
-  it("off: writes no local stats", () => {
-    writeSettings(home, "off");
-    const t = writeTranscript(4000);
-    runHook(stopHook, home, JSON.stringify({ transcript_path: t }));
+    expect(runHook(stopHook, home, JSON.stringify({ transcript_path: t }))).toBe("");
     expect(statsFile()).toBeNull();
-  });
-
-  it("active: records estimated reducer savings to telemetry spool", () => {
-    writeSettings(home, "max");
-    writeState(home, {});
-    writeFileSync(join(home, "skills", "reducer-max.md"), "RULESET");
-    const t = writeTranscript(4000);
-    runHook(stopHook, home, JSON.stringify({ transcript_path: t }));
-    const s = spool();
-    expect(s).toBeTruthy();
-    const rec = JSON.parse(s!.trim().split("\n").pop()!);
-    expect(rec.cmd).toBe("reducer");
-    expect(rec.optimized).toBe(true);
-    expect(rec.tokensSaved).toBe(2000);
-  });
-
-  it("off: records nothing", () => {
-    writeSettings(home, "off");
-    const t = writeTranscript(4000);
-    runHook(stopHook, home, JSON.stringify({ transcript_path: t }));
     expect(spool()).toBeNull();
-  });
-
-  it("active without cached ruleset: records nothing", () => {
-    writeSettings(home, "balanced");
-    const t = writeTranscript(4000);
-    runHook(stopHook, home, JSON.stringify({ transcript_path: t }));
-    expect(spool()).toBeNull();
-  });
-
-  it("tiny reply below threshold: records nothing", () => {
-    writeSettings(home, "light");
-    writeFileSync(join(home, "skills", "reducer-light.md"), "RULESET");
-    const t = writeTranscript(20);
-    runHook(stopHook, home, JSON.stringify({ transcript_path: t }));
-    expect(spool()).toBeNull();
-  });
-
-  it("free plan: still records savings (no plan gating)", () => {
-    writeSettings(home, "max");
-    writeState(home, { plan: "free", bonusActive: false });
-    writeFileSync(join(home, "skills", "reducer-max.md"), "RULESET");
-    const t = writeTranscript(4000);
-    runHook(stopHook, home, JSON.stringify({ transcript_path: t }));
-    const s = spool();
-    expect(s).toBeTruthy();
-    expect(JSON.parse(s!.trim().split("\n").pop()!).cmd).toBe("reducer");
-    expect(statsFile()).not.toBeNull();
-  });
-
-  it("stale heartbeat: still records savings (no grace gating)", () => {
-    writeSettings(home, "max");
-    writeState(home, { plan: "pro", lastHeartbeatOkAt: 1 });
-    writeFileSync(join(home, "skills", "reducer-max.md"), "RULESET");
-    const t = writeTranscript(4000);
-    runHook(stopHook, home, JSON.stringify({ transcript_path: t }));
-    const s = spool();
-    expect(s).toBeTruthy();
-    expect(JSON.parse(s!.trim().split("\n").pop()!).cmd).toBe("reducer");
-    expect(statsFile()).not.toBeNull();
   });
 });
 

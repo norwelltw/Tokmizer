@@ -1,6 +1,6 @@
 import { loadFilters, type LoadedFilter } from "./loader";
 import { selectFilter } from "./matcher";
-import { withUserFilters } from "./user-filters";
+import { withUserFilters, USER_FILTER_PREFIX } from "./user-filters";
 import { applyFilter, applyFilterWithTail, runLineTransform, suppressesOnEmpty, type PipelineOpts } from "./pipeline";
 import { looksLikeFailure } from "./debug-detect";
 import { QUIET_HEADS, splitTopLevel, routingCandidates, normalizeHead, lastSegment, outputStages, producingSegment, unwrapRunner, TOOL_SYNTHETIC_RE } from "./routing";
@@ -53,9 +53,12 @@ const FALLBACK_MIN_BYTES = 2048;
 const JSON_WHOLE_MAX_RAW = 64 * 1024;
 const FAILURE_NOISE_MIN_BYTES = 2048;
 export const READ_FOLD_MIN_BYTES = 32 * 1024;
+const SHELL_READ_WHOLE_BYTES = 4096;
+const CUT_MIN_CHARS = 1200;
 // Instructions, specs and notes: read to be followed, so never cut. Covers the Read tool
 // and the shell commands agents use to print a file (Codex, Cursor, Windows...).
 const DOCUMENT_FILE_RE = /(?:\.(?:md|mdx|mdc|markdown|rst|adoc|asciidoc|org)|(?:^|[\/\\])(?:README|CHANGELOG|LICENSE|NOTICE|CONTRIBUTING|AGENTS|CLAUDE|GEMINI|\.cursorrules|\.windsurfrules)(?:\.[A-Za-z]+)?)["']?$/i;
+const PLAIN_TEXT_FILE_RE = /\.(?:txt|diff|patch)["']?$/i;
 const FILE_PRINTER_RE = /^(?:cat|bat|batcat|nl|head|tail|sed|awk|more|less|type|get-content|gc)$/i;
 
 const LIGHT_LISTING_RE = /^(?:ls|wc|pwd|stat|file|date|which|git\s+(?:status|branch|rev-parse))(?:\s|$)/;
@@ -83,6 +86,16 @@ function readsFilesOnly(cmd: string): boolean {
     const head = stage.split(/\s/)[0]!;
     return FILE_PRINTER_RE.test(head) || QUIET_HEADS.has(head) || LIGHT_LISTING_RE.test(stage);
   });
+}
+
+function isShortShellRead(cmd: string, rawBytes: number): boolean {
+  const command = stripBashTool(cmd);
+  if (rawBytes >= SHELL_READ_WHOLE_BYTES || TOOL_SYNTHETIC_RE.test(command)) return false;
+  const stages = command.split("\n").flatMap((line) => splitTopLevel(line, true)).filter((stage) => stage.trim());
+  if (stages.some((stage) => splitTopLevel(stage, false).length > 1)) return false;
+  const heads = stages.map((stage) => normalizeHead(stage).split(/\s/)[0]!);
+  return heads.some((head) => FILE_PRINTER_RE.test(head)) &&
+    heads.every((head, i) => FILE_PRINTER_RE.test(head) || QUIET_HEADS.has(head) || LIGHT_LISTING_RE.test(normalizeHead(stages[i]!)));
 }
 
 function failureStripped(output: string, filter: LoadedFilter, verbosity: PipelineOpts["verbosity"]): string {
@@ -148,7 +161,9 @@ export async function processOutput(
   // Instructions, specs and notes are read to be followed: cutting their end drops rules the agent needs.
   // Up to 192 KB: instruction files fit, a multi-megabyte text dump still gets shortened.
   const documentRead = rawBytes <= 192 * 1024 && readsDocument(cmd, producer, chosen?.slug === "read-tool");
-  if (documentRead || (!yolo && (completeLightRead || editableRead || explicitSlice || (targetedRead && pipelineOpts.smartCode !== true)))) {
+  const textRead = chosen?.slug === "read-tool" && rawBytes <= 192 * 1024 && PLAIN_TEXT_FILE_RE.test(cmd.trim());
+  const shortShellRead = pipelineOpts.smartCode !== true && !chosen?.slug.startsWith("user/") && isShortShellRead(cmd, rawBytes);
+  if (documentRead || (!yolo && (textRead || shortShellRead || completeLightRead || editableRead || explicitSlice || (targetedRead && pipelineOpts.smartCode !== true)))) {
     return { output, filterId: chosen?.slug ?? null, rawBytes, filteredBytes: rawBytes, debugBypass: knownFailure || suspectedFailure, droppedTail: null };
   }
   if (!yolo && chosen && !chosen.preserve_exact && (knownFailure || suspectedFailure) && TEST_COMMAND_RE.test(effectiveCmd)) {
@@ -168,7 +183,9 @@ export async function processOutput(
       ? compactStructuredOutput(baseline, "minimal", result.filterId ?? "")
       : baseline;
     const compactExcerpt = yoloExcerpt(compact);
-    const excerpt = compactExcerpt === compact ? compact : yoloExcerpt(baseline);
+    let excerpt = compactExcerpt === compact ? compact : yoloExcerpt(baseline);
+    const tailAt = excerpt.indexOf("\n[YOLO: omitted]\n");
+    if (result.filterId === "read-tool" && tailAt >= 0) excerpt = `${excerpt.slice(0, tailAt)}\n[YOLO: omitted]`;
     return { ...result, output: excerpt, filteredBytes: Buffer.byteLength(excerpt, "utf8"), droppedTail: null };
   };
   if (chosen.slug === "tsc" && !knownFailure && !suspectedFailure && !requestsTscListing(cmd)) {
@@ -220,7 +237,7 @@ export async function processOutput(
       return finalize({ output: json, filterId: chosen.slug, rawBytes, filteredBytes: jsonBytes, debugBypass: false, droppedTail: null });
     }
   }
-  const filterOpts: PipelineOpts = { ...pipelineOpts, cmd, exitCode };
+  const filterOpts: PipelineOpts = { ...pipelineOpts, cmd, exitCode, minCutChars: chosen.slug.startsWith(USER_FILTER_PREFIX) ? 0 : CUT_MIN_CHARS };
   const { text, droppedTail } = applyFilterWithTail(output, chosen, yolo
     ? { ...filterOpts, verbosity: "minimal", ...(chosen.transform === "smart-read" ? { smartCode: true } : {}) }
     : filterOpts);

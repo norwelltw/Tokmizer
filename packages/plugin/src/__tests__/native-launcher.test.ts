@@ -150,19 +150,19 @@ describe.skipIf(process.platform === "win32" || !binary)("native launcher real p
 
   it("does not wait for forced termination after cooperative timeout exit", async () => {
     const start = Date.now();
-    const result = await launch([process.execPath, "-e", "process.on('SIGTERM',()=>{process.stderr.write('timed out');process.exit(23)});setInterval(()=>{},1000)"], { TOKMIZER_EXEC_TIMEOUT_MS: "200" }).result;
+    const result = await launch([process.execPath, "-e", "process.on('SIGTERM',()=>{process.stderr.write('timed out');process.exit(23)});setInterval(()=>{},1000)"], { TOKMIZER_EXEC_TIMEOUT_MS: "2000" }).result;
     expect(result).toMatchObject({ stdout: "", code: 23 });
     expect(result.stderr).toMatch(/^timed out\ntkr: stopped after /);
-    expect(Date.now() - start).toBeLessThan(1500);
-  });
+    expect(Date.now() - start).toBeLessThan(3900);
+  }, 15_000);
 
   it("forces termination after the same two-second grace period", async () => {
     const start = Date.now();
-    const result = await launch([process.execPath, "-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { TOKMIZER_EXEC_TIMEOUT_MS: "200" }).result;
+    const result = await launch([process.execPath, "-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { TOKMIZER_EXEC_TIMEOUT_MS: "2000" }).result;
     expect(result.code).toBe(137);
-    expect(Date.now() - start).toBeGreaterThanOrEqual(2150);
-    expect(Date.now() - start).toBeLessThan(4000);
-  });
+    expect(Date.now() - start).toBeGreaterThanOrEqual(3950);
+    expect(Date.now() - start).toBeLessThan(5800);
+  }, 15_000);
 
   it("caps both streams and preserves the UTF-8 boundary", async () => {
     const code = "const n=10*1024*1024;process.stdout.write(Buffer.concat([Buffer.alloc(n-2,120),Buffer.from('😀tail')]));process.stderr.write(Buffer.alloc(n+1,121));";

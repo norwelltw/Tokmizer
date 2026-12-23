@@ -25,6 +25,11 @@ function runWith(extra: Record<string, string>, ...args: string[]) {
     timeout: 10000,
     env: {
       ...process.env,
+      CLAUDECODE: "",
+      CLAUDE_CODE_ENTRYPOINT: "",
+      CLAUDE_CODE: "",
+      CLAUDE_CODE_VERSION: "",
+      ANTHROPIC_CLAUDE_CODE: "",
       ...extra,
       CI: "1",
       TOKMIZER_HOME: dir,
