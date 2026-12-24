@@ -36,8 +36,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(home, { recursive: true, force: true });
-  rmSync(pluginRoot, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 10 });
+  rmSync(pluginRoot, { recursive: true, force: true, maxRetries: 10 });
 });
 
 describe("session-start installs unprefixed command copies", () => {

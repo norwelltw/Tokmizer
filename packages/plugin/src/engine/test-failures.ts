@@ -712,6 +712,17 @@ function render(parsed: Parsed, level: Level): string {
   return `${out.join("\n")}\n`;
 }
 
+export function aroundVitestReport(stderr: string): string | null {
+  const text = stripAnsi(stderr).replace(/\r\n/g, "\n");
+  const headers = [...text.matchAll(/^⎯+ Failed (Suites|Tests) \d+ ⎯+$/gm)];
+  const ends = [...text.matchAll(/^⎯+\[(\d+)\/(\d+)\]⎯+$/gm)];
+  const last = ends[ends.length - 1];
+  if (headers.length === 0 || !last || new Set(headers.map((h) => h[1])).size !== headers.length) return null;
+  if (ends.filter((e) => e[1] === e[2]).length !== 1 || last[1] !== last[2] || last.index < headers[0]!.index) return null;
+  const rest = `${text.slice(0, headers[0]!.index)}${text.slice(last.index + last[0].length + 1)}`;
+  return rest.trim() === "" ? "" : rest;
+}
+
 export function summarizeTestFailures(output: string, verbosity: Level = "normal"): string | null {
   const lines = stripAnsi(output)
     .split("\n")

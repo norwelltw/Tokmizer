@@ -122,6 +122,10 @@ describe.each(VERBOSITIES)("find groups flat by directory at %s verbosity", (ver
     expect(lines[0]).toBe("229F 11D in packages/plugin/src/:");
     const rebuilt: string[] = [];
     for (const line of lines.slice(1)) {
+      if (!line.includes(" ")) {
+        rebuilt.push(`packages/plugin/src/${line}`);
+        continue;
+      }
       const m = /^(\.\/|[^\s/]+(?:\/[^\s/]+)*\/) \((\d+)(?:, \*(\.\S+))?\): (\S.*)$/.exec(line);
       expect(m, line).not.toBeNull();
       const stems = m![4]!.split(" ");

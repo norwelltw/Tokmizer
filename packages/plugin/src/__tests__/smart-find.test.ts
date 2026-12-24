@@ -8,7 +8,7 @@ const run = (s: string): string[] => sf(s.split("\n"));
 describe("smart-find", () => {
   it("groups paths flat by directory with per-directory counts and a header", () => {
     const out = run(["app/a.ts", "app/b.ts", "app/sub/c.ts", "top.ts"].join("\n"));
-    expect(out).toEqual(["4F 3D:", "./ (1): top.ts", "app/ (2, *.ts): a b", "app/sub/ (1): c.ts"]);
+    expect(out).toEqual(["4F 3D:", "top.ts", "app/ (2, *.ts): a b", "app/sub/c.ts"]);
   });
 
   it("hoists the common root into the header and lists directories relative to it", () => {
@@ -19,6 +19,20 @@ describe("smart-find", () => {
       "x/ (1): b.ts",
       "x/y/ (1): c.ts"
     ]);
+  });
+
+  it("writes a lone entry as its own path when no root is hoisted", () => {
+    const input = ["examples/auth/index.js", "examples/my docs/read me.md", "examples/static-files/public/css/style.css", "lib/a.js", "lib/b.js", "lib/c.js"];
+    const out = run(input.join("\n"));
+    expect(out).toEqual([
+      "6F 4D:",
+      "examples/auth/index.js",
+      '"examples/my docs/read me.md"',
+      "examples/static-files/public/css/style.css",
+      "lib/ (3, *.js): a b c"
+    ]);
+    expect(run("/etc\n/usr/bin/env\n/usr/bin/awk")).toEqual(["3F 2D:", "/etc", "/usr/bin/ (2): env awk"]);
+    expect(run("a/\"x\"\nb/c\nb/d")).toEqual(["3F 2D:", "a/\"x\"", "b/ (2): c d"]);
   });
 
   it("never indents: every output line starts at column 0", () => {

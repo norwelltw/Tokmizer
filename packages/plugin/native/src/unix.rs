@@ -491,6 +491,21 @@ pub fn capture(
     Ok((stdout, stderr, code))
 }
 
+pub fn streams_split() -> bool {
+    use std::io::IsTerminal;
+    use std::os::fd::AsFd;
+    let target = |fd: std::os::fd::BorrowedFd| -> io::Result<(u64, u64, bool)> {
+        let meta = fs::File::from(fd.try_clone_to_owned()?).metadata()?;
+        let kind = meta.file_type();
+        let apart = kind.is_file() || (kind.is_char_device() && !fd.is_terminal());
+        Ok((meta.dev(), meta.ino(), apart))
+    };
+    match (target(io::stdout().as_fd()), target(io::stderr().as_fd())) {
+        (Ok(out), Ok(err)) => (out.0, out.1) != (err.0, err.1) && (out.2 || err.2),
+        _ => true,
+    }
+}
+
 pub fn script_fallback(variable: &str, relative: &str, words: &[&str], input: Vec<u8>) -> i32 {
     let _signals = Signals::install().ok();
     let child = launch_candidates(variable, relative, words, &[], false)

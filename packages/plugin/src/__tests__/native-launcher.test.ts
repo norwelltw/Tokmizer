@@ -4,12 +4,15 @@ import { createServer } from "node:net";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startProcessingServer } from "../exec/processing-server";
 import { startProcessingEndpoint } from "../exec/processing-endpoint";
 import { Settings } from "../contracts";
+import { selectFilter, type LoadedFilter } from "../engine";
+import { readFilterDir } from "../engine/loader";
 import { FrameReader, encodeProcessingFrame } from "../exec/processing-protocol";
 
-vi.mock("../state", () => ({ loadState: vi.fn().mockResolvedValue({ token: "fixture", plan: "pro", allowedFilters: [] }) }));
+vi.mock("../state", () => ({ loadState: vi.fn().mockResolvedValue({ token: "fixture", plan: "pro", allowedFilters: null }) }));
 vi.mock("../settings-cache", () => ({ loadSettingsCache: vi.fn(async () => Settings.parse({ telemetryOptIn: false })) }));
 vi.mock("../learn/recorder", () => ({ recordEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../learn/telemetry", () => ({ recordTelemetry: vi.fn().mockResolvedValue(undefined) }));
@@ -19,13 +22,14 @@ let home: string;
 let server: Awaited<ReturnType<typeof startProcessingServer>> | undefined;
 let env: NodeJS.ProcessEnv;
 let endpointPath: string;
+let selectFor: (cmd: string) => LoadedFilter | null = () => null;
 const children: ReturnType<typeof spawn>[] = [];
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "tkr-native-")));
   vi.stubEnv("TOKMIZER_HOME", home);
   server = (await startProcessingEndpoint(() => ({
-    signedAt: Date.now(), fetchedAt: Date.now(), startedAt: Date.now(), bundleVersion: 1, ruleCount: 1, selectFor: () => null
+    signedAt: Date.now(), fetchedAt: Date.now(), startedAt: Date.now(), bundleVersion: 1, ruleCount: 1, selectFor: (cmd: string) => selectFor(cmd)
   })))!;
   endpointPath = JSON.parse(readFileSync(join(home, "run", "processing.json"), "utf8")).path;
   const fallback = join(home, "fallback.cjs");
@@ -35,6 +39,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  selectFor = () => null;
   for (const child of children.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   }
@@ -73,6 +78,22 @@ describe.skipIf(process.platform === "win32" || !binary)("native launcher real p
     expect(result).toEqual({ stdout: "é😀 a b", stderr: "diagnostic", code: 7 });
     expect(existsSync(join(home, "fallback-count"))).toBe(false);
     expect(readFileSync(join(home, "stats.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
+  });
+
+  it("keeps the vitest report on stderr once stderr has its own file", async () => {
+    const filters = await readFilterDir(fileURLToPath(new URL("../../filters", import.meta.url)));
+    selectFor = (cmd) => selectFilter(cmd, filters.values(), undefined, filters);
+    const fixtures = fileURLToPath(new URL("./fixtures/test-failures", import.meta.url));
+    writeFileSync(join(home, "npx"), `#!/bin/sh\n/bin/cat '${join(fixtures, "vitest-stdout.txt")}'\n/bin/cat '${join(fixtures, "vitest-stderr.txt")}' >&2\nexit 1\n`, { mode: 0o755 });
+    const path = { PATH: `${home}:/usr/bin:/bin` };
+    const together = await launch(["npx", "vitest", "run"], path).result;
+    expect(together.stdout).toContain("builds admin");
+    expect(together.stderr).toBe("");
+    const report = join(home, "report.txt");
+    const apart = await launch(["-c", `'${binary}' npx vitest run 2>'${report}'`], path, undefined, undefined, "/bin/sh").result;
+    expect(apart.code).toBe(1);
+    expect(readFileSync(report, "utf8")).toContain("builds admin");
+    expect(existsSync(join(home, "fallback-count"))).toBe(false);
   });
 
   it("preserves stdin", async () => {

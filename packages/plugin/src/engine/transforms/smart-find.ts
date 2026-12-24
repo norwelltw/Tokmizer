@@ -63,6 +63,12 @@ export function smartFind(lines: string[]): string[] {
   for (const d of dirs) {
     const rel = d === "/" ? "/" : root ? d.slice(root.length).replace(/^\//, "") : d;
     const files = filesByDir.get(d)!;
+    if (files.length === 1 && !root) {
+      const lone = /\s/.test(files[0]!) ? files[0]!.slice(1, -1) : files[0]!;
+      const path = d === "/" ? `/${lone}` : d ? `${d}/${lone}` : lone;
+      out.push(/\s/.test(path) ? `"${path}"` : path);
+      continue;
+    }
     const ext = sharedExtension(files);
     const names = ext ? files.map((f) => f.slice(0, -ext.length)) : files;
     out.push(`${rel === "/" ? "/" : rel ? `${rel}/` : "./"} (${files.length}${ext ? `, *${ext}` : ""}): ${names.join(" ")}`);

@@ -1,12 +1,13 @@
 import spawn from "cross-spawn";
 import { windowsCommand } from "./windows-command";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, fstatSync, readFileSync, writeFileSync, mkdirSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { StringDecoder } from "node:string_decoder";
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
+import { isatty } from "node:tty";
 import { processOutput, type FilterResolver } from "../engine";
 import { readTarget, recordCut, takeReread } from "../reread-ledger";
 import { slugKey } from "../contracts";
@@ -22,10 +23,12 @@ import { loadSettingsCache } from "../settings-cache";
 import { detectHost, hostOutputCapBytes } from "../host-detect";
 import { envWithoutShimDir } from "../shim/install";
 import { installDaemonResolver, closeDaemonResolver } from "../daemon/resolver";
-import { captureForRestore, captureOriginalForRestore, cleanSuccess, neutralizeMarkers } from "../content-cache";
+import { captureForRestore, captureOriginalForRestore, cleanSuccess, contentCacheLimits, neutralizeMarkers } from "../content-cache";
 import { FOLD_MARKER_RE } from "../engine/transforms/smart-code";
 import { READ_EDIT_NOTICE } from "../engine/read-notice";
 import { normalizeHead, producingSegment } from "../engine/routing";
+import { aroundVitestReport } from "../engine/test-failures";
+import { stripAnsi } from "../engine/transforms/strip-ansi";
 import { yoloEnabled } from "../yolo-mode";
 import { selfInvocation, singleBinary } from "../self-command";
 import { networkEnabled, networkNoticeMarker } from "../network";
@@ -143,6 +146,38 @@ function readsFile(cmdLine: string): boolean {
   if (/^git\s+(?:show\s+\S*:|cat-file\s)/.test(command)) return true;
   const [head, ...args] = command.split(/\s+/);
   return /^(?:cat|head|nl)(?:\.exe)?$/i.test(head?.split(/[\\/]/).pop() ?? "") && args.some((arg) => arg !== "" && !arg.startsWith("-"));
+}
+
+const CARGO_BUILD_RE = /^(?:b|build|c|check|clippy|t|test|bench|d|doc|r|run)$/;
+const CARGO_PROGRESS_RE = new RegExp(`^ *(?:${[
+  "(?:Compiling|Checking|Fresh|Downloaded) \\S+ v\\d\\S*(?: \\(.*\\))?",
+  "Finished (?:`[^`]+` profile|\\S+) \\[[^\\]]*\\] target\\(s\\) in .*",
+  "Running (?:`.*`|unittests \\S+ \\(.*\\)|\\S+\\.rs \\(.*\\))",
+  "Updating (?:crates\\.io index|git repository `.*`|`[^`]+` index)",
+  "Locking \\d+ packages? to .*",
+  "Downloading (?:crates \\.\\.\\.|\\d+ crates?.*)"
+].join("|")})$`);
+
+function withoutCargoProgress(argv: string[], stderr: string, env: NodeJS.ProcessEnv): string {
+  const start = argv.findIndex((arg) => /(?:^|[\\/])cargo(?:\.exe)?$/.test(arg));
+  const stop = argv.indexOf("--");
+  const args = start < 0 ? [] : argv.slice(start + 1, stop < 0 ? undefined : stop);
+  if (!CARGO_BUILD_RE.test(args.find((arg) => !/^[-+]/.test(arg)) ?? "")) return stderr;
+  if (env.CARGO_TERM_VERBOSE === "true" || args.some((arg) => /^(?:-[A-Za-z]*v[A-Za-z]*|--verbose)$/.test(arg))) return stderr;
+  return stderr.split("\n").filter((line) => !CARGO_PROGRESS_RE.test(stripAnsi(line).trimEnd())).join("\n");
+}
+
+export function streamsSplit(
+  stat: (fd: number) => Pick<Stats, "dev" | "ino" | "isFile" | "isCharacterDevice"> = fstatSync,
+  tty: (fd: number) => boolean = isatty
+): boolean {
+  try {
+    const [out, err] = [stat(1), stat(2)];
+    if (out.dev === err.dev && out.ino === err.ino) return false;
+    return out.isFile() || err.isFile() || (out.isCharacterDevice() && !tty(1)) || (err.isCharacterDevice() && !tty(2));
+  } catch {
+    return true;
+  }
 }
 
 export type WrapResult = {
@@ -342,7 +377,8 @@ export async function runWrapped(written: string[]): Promise<WrapResult> {
   const result = await processCapturedOutput({ argv, stdout, stderr, exitCode, truncated, stderrTruncated }, {
     yolo,
     env: process.env,
-    onMissingState: kickBackgroundEnroll
+    onMissingState: kickBackgroundEnroll,
+    splitStreams: streamsSplit()
   });
   result.stdout += lastLinesText(stdoutTail);
   result.stderr += lastLinesText(stderrTail);
@@ -372,11 +408,12 @@ export type CapturedContext = {
   deferAccounting?: (commit: () => Promise<void>) => void;
   cwd?: string | undefined;
   assumeSuccess?: boolean;
+  splitStreams?: boolean | undefined;
 };
 
 export async function processCapturedOutput(
   { argv, stdout, stderr, exitCode, truncated, stderrTruncated }: CapturedOutput,
-  { yolo, env, resolver, onMissingState, deferAccounting, assumeSuccess, ...context }: CapturedContext
+  { yolo, env, resolver, onMissingState, deferAccounting, assumeSuccess, splitStreams, ...context }: CapturedContext
 ): Promise<WrapResult> {
   const settledExit = exitCode ?? (assumeSuccess ? 0 : null);
   const cwd = "cwd" in context ? context.cwd : process.cwd();
@@ -384,10 +421,11 @@ export async function processCapturedOutput(
   const truncMarker = truncated ? `\n… (output truncated at ${MAX_BUFFER_BYTES / (1024 * 1024)}MB)` : "";
   const stderrTruncMarker = stderrTruncated ? `\n… (stderr truncated at ${MAX_BUFFER_BYTES / (1024 * 1024)}MB)` : "";
 
+  const captured = { stdout, stderr };
   const rawResult = (): WrapResult => {
-    const out = stdout + truncMarker;
+    const out = captured.stdout + truncMarker;
     const bytes = Buffer.byteLength(out, "utf8");
-    return { stdout: out, stderr: stderr + stderrTruncMarker, code: exitCode ?? 0, filterId: null, rawBytes: bytes, filteredBytes: bytes, truncated };
+    return { stdout: out, stderr: captured.stderr + stderrTruncMarker, code: exitCode ?? 0, filterId: null, rawBytes: bytes, filteredBytes: bytes, truncated };
   };
 
   try {
@@ -410,39 +448,54 @@ export async function processCapturedOutput(
       : baseAllowed;
     const cmdLine = commandLine(argv);
     if (state && !resolver) installDaemonResolver();
-    const processed = await processOutput(cmdLine, stdout, allowed, {
-      verbosity: settings.outputVerbosity,
-      resolver,
-      yolo,
-      exitCode
-    });
-    let stderrOut = neutralizeMarkers(stderr, stderr);
+    const processOptions = { verbosity: settings.outputVerbosity, resolver, yolo, exitCode };
+    let processed = await processOutput(cmdLine, stdout, allowed, processOptions);
+    const around = !yolo && !splitStreams && processed.failureSummary && !truncated && !stderrTruncated ? aroundVitestReport(stderr) : null;
+    if (around !== null) {
+      const report = `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`;
+      const merged = await processOutput(cmdLine, report, allowed, processOptions);
+      if (merged.failureSummary && Buffer.byteLength(report, "utf8") <= contentCacheLimits(env).entryMaxBytes) {
+        processed = merged;
+        stdout = report;
+        stderr = around;
+      }
+    }
+    const cargo = !yolo && processed.filterId === "cargo";
+    const quietStderr = cargo && settledExit !== null && settledExit < 128 ? withoutCargoProgress(argv, stderr, env) : stderr;
+    const stderrText = settledExit !== 0 && quietStderr.trim() === "" ? stderr : quietStderr;
+    let stderrOut = neutralizeMarkers(stderrText, stderr);
+    if (stderrText !== stderr) {
+      try {
+        const quiet = settledExit === 0 || stderr.length - stderrText.length < MIN_STDERR_FILTER_BYTES;
+        stderrOut = await captureForRestore(stderr, stderrText, env, { raw: stderrTruncated ? null : stderr, label: statCmdLabel(cmdLine), cwd, quiet });
+      } catch {}
+    }
     let stderrRawBytes = 0;
     let stderrFilteredBytes = 0;
-    if ((yolo || exitCode === 0 || exitCode == null) && Buffer.byteLength(stderr, "utf8") >= (yolo ? 1 : MIN_STDERR_FILTER_BYTES)) {
-      const errProcessed = await processOutput(cmdLine, stderr, allowed, {
+    if ((yolo || exitCode === 0 || exitCode == null) && Buffer.byteLength(stderrText, "utf8") >= (yolo ? 1 : MIN_STDERR_FILTER_BYTES)) {
+      const errProcessed = await processOutput(cmdLine, stderrText, allowed, {
         verbosity: settings.outputVerbosity,
         resolver,
         yolo,
         exitCode
       });
-      stderrOut = neutralizeMarkers(errProcessed.output, stderr);
-      if (!yolo && errProcessed.output !== stderr) {
+      if (yolo || errProcessed.output !== stderrText) stderrOut = neutralizeMarkers(errProcessed.output, stderr);
+      if (!yolo && errProcessed.output !== stderrText) {
         try {
           stderrOut = await captureForRestore(errProcessed.droppedTail ?? null, errProcessed.output, env, { raw: stderrTruncated ? null : stderr, label: statCmdLabel(cmdLine), cwd, quiet: !errProcessed.failureSummary && cleanSuccess(settledExit, stderr) });
         } catch {}
       }
       stderrRawBytes = errProcessed.rawBytes;
       stderrFilteredBytes = errProcessed.filteredBytes;
-    } else if (!yolo && exitCode !== 0 && Buffer.byteLength(stderr, "utf8") >= MIN_STDERR_FILTER_BYTES) {
-      const errProcessed = await processOutput(cmdLine, stderr, allowed, {
+    } else if (!yolo && exitCode !== 0 && Buffer.byteLength(stderrText, "utf8") >= MIN_STDERR_FILTER_BYTES) {
+      const errProcessed = await processOutput(cmdLine, stderrText, allowed, {
         verbosity: settings.outputVerbosity,
         resolver,
         exitCode
       });
-      if (errProcessed.failureSummary || errProcessed.output !== stderr) {
+      if (errProcessed.failureSummary || errProcessed.output !== stderrText) {
         try {
-          stderrOut = await captureForRestore(errProcessed.droppedTail ?? null, errProcessed.output, env, errProcessed.failureSummary ? { cwd } : { raw: stderrTruncated ? null : stderr, label: statCmdLabel(cmdLine), cwd });
+          stderrOut = await captureForRestore(errProcessed.droppedTail ?? null, errProcessed.output, env, errProcessed.failureSummary && stderrText === stderr ? { cwd } : { raw: stderrTruncated ? null : stderr, label: statCmdLabel(cmdLine), cwd });
         } catch {
           stderrOut = neutralizeMarkers(errProcessed.output, stderr);
         }
@@ -469,6 +522,10 @@ export async function processCapturedOutput(
       } catch {}
     }
     if (!truncated && stdout.length > 0 && !shorter(delivered, stdout)) delivered = neutralizeMarkers(stdout, stdout);
+    if (cargo && stdout.length === 0 && stderrOut.trim() !== "") {
+      processed = { ...processed, output: "", filteredBytes: 0 };
+      delivered = "";
+    }
     let tipBlock = "";
     if (exitCode === 0 || exitCode == null) {
       try {

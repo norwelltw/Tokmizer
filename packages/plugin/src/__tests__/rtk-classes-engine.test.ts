@@ -71,8 +71,7 @@ describe("smart-find absolute paths", () => {
   });
   it("only root-level absolute file", () => {
     const out = smartFind(["/x.log"]).join("\n");
-    expect(out).toContain("/ (1");
-    expect(out).not.toContain("./");
+    expect(out).toBe("1F 1D:\n/x.log");
   });
 });
 

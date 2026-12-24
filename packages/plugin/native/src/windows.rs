@@ -568,6 +568,17 @@ pub fn capture(
     Ok((take(&stdout, incomplete), take(&stderr, incomplete), code))
 }
 
+pub fn streams_split() -> bool {
+    use std::io::IsTerminal;
+    use std::os::windows::io::AsHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
+    let shared = |handle: std::os::windows::io::BorrowedHandle| {
+        handle.is_terminal()
+            || unsafe { GetFileType(handle.as_raw_handle() as _) } == FILE_TYPE_PIPE
+    };
+    !(shared(io::stdout().as_handle()) && shared(io::stderr().as_handle()))
+}
+
 pub fn script_fallback(variable: &str, relative: &str, words: &[&str], input: Vec<u8>) -> i32 {
     let _interrupts = Interrupts::install();
     let child = launch_candidates(variable, relative, words, &[], false)

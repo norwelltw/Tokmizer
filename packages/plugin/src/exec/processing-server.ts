@@ -51,6 +51,7 @@ const Prepare = z.object({
   restoreDisabled: z.boolean(),
   restoreMaxBytes: z.number().int().positive().max(MAX_CAPTURE_BYTES).optional(),
   hostOutputChars: z.number().int().positive().max(1_000_000_000).optional(),
+  splitStreams: z.boolean().optional(),
   cwd: z.string().min(1).max(4096).refine((value) => !value.includes("\0")).optional(),
   path: z.string().max(32768).refine((value) => !value.includes("\0")).optional(),
   timeoutMs: z.number().int().positive().max(86_400_000)
@@ -323,6 +324,7 @@ export async function startProcessingServer(opts: {
           env,
           yolo,
           cwd: request.cwd,
+          splitStreams: request.splitStreams,
           onMissingState: kickBackgroundEnroll,
           deferAccounting: (commit) => { account = commit; },
           resolver: async (cmd, allowed) => {

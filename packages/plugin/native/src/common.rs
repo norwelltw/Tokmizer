@@ -777,6 +777,9 @@ pub fn run(args: &[OsString]) -> Option<i32> {
     {
         prepare["hostOutputChars"] = json!(limit);
     }
+    if platform::streams_split() {
+        prepare["splitStreams"] = json!(true);
+    }
     // Lets video mode adjust a Blender render for this directory (see video-launch.ts).
     if let Some(cwd) = env::current_dir()
         .ok()
